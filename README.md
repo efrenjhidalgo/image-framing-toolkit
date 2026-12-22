@@ -148,8 +148,15 @@ Each entry in `presets.json` describes one component:
 - `output/` is ignored by git, so generated crops and source photos are not
   committed.
 
+## Licence
+
+The toolkit's own code is released under the MIT License; see `LICENSE`.
+
+`models/yunet_n_640_640.onnx` is not covered by that licence. It comes from
+[ShiqiYu/libfacedetection.train](https://github.com/ShiqiYu/libfacedetection.train)
+and is distributed under the BSD 3-Clause License; see
+`models/LICENSE-yunet.txt`.
+
 ## Credits
 
-Face detection uses YuNet, from
-[ShiqiYu/libfacedetection.train](https://github.com/ShiqiYu/libfacedetection.train),
-through OpenCV.
+Face detection uses YuNet, by Shiqi Yu and contributors, through OpenCV.
