@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Framing Dashboard</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1d2026; --line: #2e333c; --text: #e8eaee; --dim: #9aa2af;
+    --accent: #ffcc00; --head: #00e5ff; --eye: #ff5c8a; --warn: #ffb454; --ok: #6fdc8c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+           padding: 12px 20px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 16px; margin: 0 auto 0 0; font-weight: 600; }
+  h1 small { color: var(--dim); font-weight: 400; margin-left: 8px; }
+  button, .btn { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+           border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover, .btn:hover { border-color: var(--dim); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(320px, 5fr) 7fr; gap: 20px; padding: 20px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section > h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+                 color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  #stage { position: sticky; top: 20px; align-self: start; }
+  #drop { border: 2px dashed var(--line); border-radius: 10px; min-height: 280px;
+          display: grid; place-items: center; text-align: center; color: var(--dim);
+          padding: 24px; }
+  #drop.over { border-color: var(--accent); color: var(--text); }
+  #src { display: none; width: 100%; border-radius: 8px; cursor: crosshair; touch-action: none; }
+  #help { color: var(--dim); margin: 10px 0 0; }
+  #help b { color: var(--text); font-weight: 600; }
+  #status { margin-top: 8px; min-height: 1.4em; color: var(--dim); }
+  code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+         padding: 1px 5px; font-size: 12px; word-break: break-all; }
+  #cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .card.off { opacity: .5; }
+  .card.sel { border-color: var(--accent); }
+  .card header { padding: 0; border: 0; gap: 8px; }
+  .card h3 { margin: 0 auto 0 0; font-size: 14px; cursor: pointer; }
+  .card h3 span { color: var(--dim); font-weight: 400; font-size: 12px; margin-left: 6px; }
+  .card canvas { width: 100%; background: #0c0d10; border-radius: 6px; display: block; }
+  .card ul { margin: 0; padding: 0; list-style: none; font-size: 12px; }
+  .card li { color: var(--warn); }
+  .card li.ok { color: var(--ok); }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-size: 12px; }
+  .fields label { display: flex; flex-direction: column; gap: 2px; color: var(--dim); }
+  .fields .wide { grid-column: 1 / -1; }
+  input[type=number], input[type=text], select {
+    background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 5px; padding: 4px 6px; font: inherit; width: 100%; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row output { width: 3.2em; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+  .badge { font-size: 11px; border: 1px solid var(--line); border-radius: 99px; padding: 1px 8px; color: var(--dim); align-self: flex-start; }
+  .badge.cli { color: var(--ok); border-color: var(--ok); }
+  .badge.live { color: var(--warn); border-color: var(--warn); }
+  .alt { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--dim); }
+  .alt textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px;
+                  padding: 5px 6px; font: inherit; resize: vertical; min-height: 3.2em; }
+  .alt code { align-self: flex-start; }
+  header select { width: auto; }
+  details summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+  details[open] summary { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Framing Dashboard <small id="cfg">presets: built-in defaults</small></h1>
+  <label class="btn">Open image<input id="imgFile" type="file" accept="image/*" hidden></label>
+  <label class="btn">Open output folder<input id="dirFile" type="file" webkitdirectory hidden></label>
+  <select id="folderSel" hidden title="Processed image"></select>
+  <label class="btn">Load presets.json<input id="cfgFile" type="file" accept=".json,application/json" hidden></label>
+  <label class="btn" style="display:flex;gap:6px;align-items:center" title="Frame every marked head together"><input id="group" type="checkbox"> Group Mode</label>
+  <label class="btn" style="display:flex;gap:6px;align-items:center"><input id="guides" type="checkbox" checked> Guides</label>
+  <button id="copyCli" disabled>Copy CLI command</button>
+  <button id="saveAlt" disabled>Download alt-text.json</button>
+  <button id="saveSync" disabled title="Needs Chrome or Edge, served over http://localhost">Save &amp; Sync Directly to Folder</button>
+  <button id="export" class="primary">Export presets.json</button>
+</header>
+
+<main>
+  <section id="stage">
+    <h2>Source</h2>
+    <div id="drop">Drop a portrait here, or use “Open image”.</div>
+    <canvas id="src"></canvas>
+    <p id="help"><b>Drag</b> from the crown of the head to the chin to mark the head.
+      Then <b>click</b> on the eyes to set the eye line. With <b>Group Mode</b> on, each drag adds another head
+      and the crops frame everyone together. Click a preset title to show its crop here.
+      <b>Open output folder</b> loads an image the CLI has processed, with the CLI's exact crop boxes.</p>
+    <div id="status"></div>
+  </section>
+  <section>
+    <h2>Presets</h2>
+    <div id="cards"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+// ---- shared constants (keep in sync with crop_presets.py) -------------------
+const HEAD_ASPECT = 0.75, DEFAULT_EYE = 0.50, GROUP_PAD = 0.20;
+const FACE_CROWN = 0.30, FACE_EYE = 0.39;           // face box -> head conversion
+const COPY_ZONE_Y = [0.15, 0.85];
+const COPY_ZONE_X_RIGHT = [0.50, 0.95], COPY_ZONE_X_LEFT = [0.05, 0.50];
+const EYELINE_TOLERANCE = 0.04, DRIFT_TOLERANCE = 0.01;
+const ALT_SLUG_MAX = 60, PENDING = "pending-alt";
+const FRAMING_KEYS = ["width", "height", "eye_y", "target_x", "head_to_frame"];
+const SAFE_ZONES = ["none", "hero-copy", "eyeline-band", "circle-mask"];
+
+const DEFAULTS = {"version":"1.0.0","presets":{
+  "hero":{"label":"Hero Banner","width":1920,"height":800,"eye_y":0.33,"target_x":0.25,"head_to_frame":0.32,"safe_zone":"hero-copy","enabled":true},
+  "tri-hero":{"label":"Tri-Hero Column","width":800,"height":1000,"eye_y":0.33,"target_x":0.50,"head_to_frame":0.26,"safe_zone":"eyeline-band","enabled":true},
+  "testimonial":{"label":"Testimonial Avatar","width":600,"height":600,"eye_y":0.38,"target_x":0.50,"head_to_frame":0.44,"safe_zone":"circle-mask","enabled":true},
+  "featured":{"label":"Featured Editorial","width":1200,"height":800,"eye_y":0.33,"target_x":0.33,"head_to_frame":0.30,"safe_zone":"none","enabled":true},
+  "card":{"label":"Grid Card","width":800,"height":600,"eye_y":0.33,"target_x":0.50,"head_to_frame":0.38,"safe_zone":"none","enabled":true}}};
+
+let config = structuredClone(DEFAULTS);
+let img = null, imgName = "photo.jpg", head = null, selected = null;
+let faces = [], selFace = 0;   // marked or detected heads; `head` is derived from them
+let groupMode = false, facesDirty = false;
+let manifest = null;      // alt-text.json of the opened output folder, if any
+let pinned = {};          // preset name -> {x,y,w,h,warnings} taken from the CLI's crop_box
+let folders = {};         // output folder name -> {manifest: File, files: {name: File}}
+
+// ---- names (mirror of slugify / variation_filename in crop_presets.py) ------
+function slugify(text, maxLen) {
+  let s = String(text).normalize("NFKD").replace(/[^\x00-\x7f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (maxLen && s.length > maxLen) {
+    s = s.slice(0, maxLen);
+    if (s.includes("-")) s = s.slice(0, s.lastIndexOf("-"));
+    s = s.replace(/^-+|-+$/g, "");
+  }
+  return s;
+}
+function variationFilename(slug, component, p, altText, ext) {
+  return `${slug}__${slugify(component) || "component"}__${p.width}x${p.height}__${slugify(altText || "", ALT_SLUG_MAX) || PENDING}${ext}`;
+}
+const currentSlug = () => manifest ? manifest.slug : (slugify(imgName.replace(/\.[^.]+$/, "")) || "image");
+
+// The CLI's stored crop_box wins while the head and that preset's framing are
+// unchanged; otherwise fall back to the browser's own maths (a preview only).
+function getCrop(name, p) {
+  return pinned[name] || computeCrop(img.naturalWidth, img.naturalHeight, head, p);
+}
+function repin() {
+  pinned = {};
+  if (!manifest) return;
+  for (const [name, v] of Object.entries(manifest.variations || {})) {
+    const p = config.presets[name];
+    if (!p || p.width !== v.width || p.height !== v.height) continue;
+    if (v.framing && ["eye_y", "target_x", "head_to_frame"].some(k => p[k] !== v.framing[k])) continue;
+    const [l, t, r, b] = v.crop_box;
+    pinned[name] = { x: l, y: t, w: r - l, h: b - t, achieved: v.achieved, warnings: v.warnings || [], pinned: true };
+  }
+}
+const $ = id => document.getElementById(id);
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+// ---- framing maths (mirror of compute_crop / check_safe_zone) --------------
+function median(vals) {
+  const v = [...vals].sort((a, b) => a - b), mid = v.length >> 1;
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+// Mirror of group_head in crop_presets.py.
+function groupHead(members) {
+  const x0 = Math.min(...members.map(f => f.cx - HEAD_ASPECT * (f.chin - f.top) / 2));
+  const x1 = Math.max(...members.map(f => f.cx + HEAD_ASPECT * (f.chin - f.top) / 2));
+  return { cx: (x0 + x1) / 2, top: Math.min(...members.map(f => f.top)), chin: Math.max(...members.map(f => f.chin)),
+           eye: median(members.map(f => f.eye)), x0, x1, scale_h: median(members.map(f => f.chin - f.top)),
+           group: true, count: members.length };
+}
+function computeCrop(iw, ih, head, p) {
+  const aspect = p.width / p.height, warnings = [];
+  let cw, ch, left, top, achieved = null;
+  if (!head) {
+    ch = Math.min(ih, iw / aspect); cw = ch * aspect;
+    left = (iw - cw) / 2; top = (ih - ch) / 2;
+    warnings.push("no head located: centre crop used");
+  } else {
+    const headH = head.scale_h ?? (head.chin - head.top);
+    ch = headH / p.head_to_frame;
+    if (head.group) {
+      const half = (head.x1 - head.x0) * (0.5 + GROUP_PAD);
+      ch = Math.max(ch, half / Math.min(p.target_x, 1 - p.target_x) / aspect,
+                    (head.eye - head.top) / p.eye_y, (head.chin - head.eye) / (1 - p.eye_y));
+    }
+    cw = ch * aspect;
+    const fit = Math.min(1, iw / cw, ih / ch);
+    if (fit < 1) {
+      cw *= fit; ch *= fit;
+      warnings.push(`source too tight: head fills ${(headH / ch).toFixed(2)} of the frame (target ${p.head_to_frame.toFixed(2)})`);
+    }
+    left = clamp(head.cx - p.target_x * cw, 0, iw - cw);
+    top = clamp(head.eye - p.eye_y * ch, 0, ih - ch);
+    achieved = { eye_y: (head.eye - top) / ch, target_x: (head.cx - left) / cw, head_to_frame: headH / ch };
+    if (Math.abs(achieved.target_x - p.target_x) > DRIFT_TOLERANCE)
+      warnings.push(`not enough room at the sides: head at x=${achieved.target_x.toFixed(2)} (target ${p.target_x.toFixed(2)})`);
+    if (Math.abs(achieved.eye_y - p.eye_y) > DRIFT_TOLERANCE)
+      warnings.push(`not enough room above/below: eyes at y=${achieved.eye_y.toFixed(2)} (target ${p.eye_y.toFixed(2)})`);
+    if (head.group && (head.x0 < left - 0.5 || head.x1 > left + cw + 0.5 || head.top < top - 0.5 || head.chin > top + ch + 0.5))
+      warnings.push("group is cut off by the frame");
+    warnings.push(...checkSafeZone(p, achieved, head, left, top, cw, ch));
+  }
+  if (ch < p.height - 0.5)
+    warnings.push(`upscaled ${(p.height / ch).toFixed(2)}x: source has too few pixels`);
+  return { x: left, y: top, w: cw, h: ch, achieved, warnings };
+}
+
+function checkSafeZone(p, achieved, head, left, top, cw, ch) {
+  const headH = head.chin - head.top;
+  const hx0 = ((head.x0 ?? head.cx - HEAD_ASPECT * headH / 2) - left) / cw;
+  const hx1 = ((head.x1 ?? head.cx + HEAD_ASPECT * headH / 2) - left) / cw;
+  const hy0 = (head.top - top) / ch, hy1 = (head.chin - top) / ch;
+  const zone = p.safe_zone || "none";
+  if (zone === "hero-copy") {
+    const [zx0, zx1] = p.target_x < 0.5 ? COPY_ZONE_X_RIGHT : COPY_ZONE_X_LEFT;
+    const [zy0, zy1] = COPY_ZONE_Y;
+    if (hx0 < zx1 && hx1 > zx0 && hy0 < zy1 && hy1 > zy0)
+      return ["safe zone: head overlaps the hero copy area"];
+  } else if (zone === "eyeline-band") {
+    if (Math.abs(achieved.eye_y - p.eye_y) > EYELINE_TOLERANCE)
+      return ["safe zone: eyes fall outside the shared eyeline band"];
+  } else if (zone === "circle-mask") {
+    const r = Math.min(p.width, p.height) / 2;
+    for (const nx of [hx0, hx1]) for (const ny of [hy0, hy1])
+      if (((nx - 0.5) * p.width) ** 2 + ((ny - 0.5) * p.height) ** 2 > r * r)
+        return ["safe zone: head is clipped by the circle mask"];
+  }
+  return [];
+}
+
+// ---- config ----------------------------------------------------------------
+function validate(data) {
+  if (!data || typeof data.presets !== "object" || !Object.keys(data.presets).length)
+    throw new Error("no 'presets' object");
+  for (const [name, p] of Object.entries(data.presets)) {
+    for (const k of ["width", "height", "eye_y", "target_x", "head_to_frame"])
+      if (typeof p[k] !== "number") throw new Error(`preset '${name}' is missing ${k}`);
+    if (!SAFE_ZONES.includes(p.safe_zone || "none"))
+      throw new Error(`preset '${name}': unknown safe_zone '${p.safe_zone}'`);
+  }
+  return data;
+}
+function setConfig(data, origin) {
+  config = validate(data);
+  selected = null; repin();
+  $("cfg").textContent = `presets: ${origin} (v${config.version || "?"})`;
+  buildCards(); render();
+}
+// Works when served over http; file:// blocks fetch, so the defaults stay.
+fetch("presets.json").then(r => r.ok ? r.json() : Promise.reject())
+  .then(d => setConfig(d, "presets.json")).catch(() => {});
+
+$("cfgFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { setConfig(JSON.parse(await f.text()), f.name); }
+  catch (err) { status(`Could not load ${f.name}: ${err.message}`, true); }
+  e.target.value = "";
+};
+$("export").onclick = () => {
+  const blob = new Blob([JSON.stringify(config, null, 2) + "\n"], { type: "application/json" });
+  download(URL.createObjectURL(blob), "presets.json");
+  status("Exported. Replace presets.json in the project root with the downloaded file.");
+};
+function download(url, name) {
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+function status(msg, bad) {
+  $("status").textContent = msg; $("status").style.color = bad ? "var(--warn)" : "var(--dim)";
+}
+
+// ---- image loading ---------------------------------------------------------
+function loadImage(file) {
+  if (!file || !file.type.startsWith("image/")) return status("That is not an image file.", true);
+  const el = new Image();
+  el.onload = async () => {
+    img = el; imgName = file.name; head = null; manifest = null; pinned = {};
+    faces = []; selFace = 0; facesDirty = false; current = null;
+    $("folderSel").hidden = true; buildCards();
+    $("drop").style.display = "none"; $("src").style.display = "block";
+    status(`${file.name} · ${img.naturalWidth}×${img.naturalHeight}. Mark the head to frame the crops.`);
+    if ("FaceDetector" in window) {
+      try {
+        const found = await new FaceDetector({ fastMode: false }).detect(img);
+        if (found.length) {
+          faces = found.map(f => f.boundingBox).map(b => ({ cx: b.x + b.width / 2, top: b.y - FACE_CROWN * b.height,
+                   chin: b.y + b.height, eye: b.y + FACE_EYE * b.height })).sort((a, b) => a.cx - b.cx);
+          selFace = faces.reduce((best, f, i) => f.chin - f.top > faces[best].chin - faces[best].top ? i : best, 0);
+          facesDirty = true; refreshHead();
+          status(`${file.name} · ${faces.length} face(s) detected. Adjust by dragging crown-to-chin if it is off.`);
+        }
+      } catch { /* detector unavailable: manual marking */ }
+    }
+    render();
+  };
+  el.onerror = () => status("The browser could not decode that image.", true);
+  el.src = URL.createObjectURL(file);
+}
+$("imgFile").onchange = e => loadImage(e.target.files[0]);
+addEventListener("dragover", e => { e.preventDefault(); $("drop").classList.add("over"); });
+addEventListener("dragleave", () => $("drop").classList.remove("over"));
+addEventListener("drop", e => { e.preventDefault(); $("drop").classList.remove("over"); loadImage(e.dataTransfer.files[0]); });
+
+// ---- head marking ----------------------------------------------------------
+const src = $("src");
+let drag = null;
+const toImg = e => {
+  const r = src.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * img.naturalWidth,
+           y: (e.clientY - r.top) / r.height * img.naturalHeight,
+           px: e.clientX, py: e.clientY };
+};
+src.onpointerdown = e => { if (!img) return; src.setPointerCapture(e.pointerId); drag = { a: toImg(e), b: null }; };
+src.onpointermove = e => {
+  if (!drag) return;
+  const b = toImg(e);
+  if (Math.hypot(b.px - drag.a.px, b.py - drag.a.py) > 6) { drag.b = b; drawSource(); }
+};
+src.onpointerup = e => {
+  if (!drag) return;
+  const { a, b } = drag; drag = null;
+  if (b && Math.abs(b.y - a.y) > 4) {
+    const top = Math.min(a.y, b.y), chin = Math.max(a.y, b.y);
+    const f = { cx: (a.x + b.x) / 2, top, chin, eye: top + DEFAULT_EYE * (chin - top) };
+    if (groupMode) { faces.push(f); faces.sort((p, q) => p.cx - q.cx); selFace = faces.indexOf(f); }
+    else { faces = [f]; selFace = 0; }
+    facesDirty = true; refreshHead();
+    status(groupMode ? `${faces.length} head(s) marked. Drag again to add another; click on eyes to fine-tune.`
+                     : "Head marked. Click on the eyes to fine-tune the eye line.");
+  } else if (faces.length) {
+    const pt = toImg(e);
+    const inBox = f => pt.y > f.top && pt.y < f.chin && Math.abs(pt.x - f.cx) < HEAD_ASPECT * (f.chin - f.top) / 2;
+    const f = faces.find(inBox) || (pt.y > faces[selFace].top && pt.y < faces[selFace].chin ? faces[selFace] : null);
+    if (f) { f.eye = pt.y; if (!groupMode) selFace = faces.indexOf(f); facesDirty = true; refreshHead(); status("Eye line set."); }
+    else status("Click between the crown and chin of a marked head.", true);
+  } else status("Drag from crown to chin first.", true);
+  render();
+};
+
+// `head` is what the crops are framed on: one face, or the whole group.
+const bare = f => ({ cx: f.cx, top: f.top, chin: f.chin, eye: f.eye });
+function refreshHead() {
+  const wasGroup = !!manifest?.head?.group;
+  if (manifest && !facesDirty && groupMode === wasGroup) { head = manifest.head || null; repin(); return; }
+  head = !faces.length ? null : groupMode && faces.length > 1 ? groupHead(faces) : bare(faces[selFace] || faces[0]);
+  pinned = {};
+}
+$("group").onchange = e => {
+  groupMode = e.target.checked; refreshHead(); render();
+  if (groupMode && faces.length < 2) status("Group Mode: drag over each head to add it. One head so far, so it is framed alone.");
+};
+
+// ---- rendering -------------------------------------------------------------
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function drawSource() {
+  if (!img) return;
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const scale = Math.min(1, 1400 / iw);
+  src.width = iw * scale; src.height = ih * scale;
+  const c = src.getContext("2d");
+  c.drawImage(img, 0, 0, src.width, src.height);
+  c.lineWidth = 2;
+  const names = selected ? [selected] : Object.keys(config.presets).filter(n => config.presets[n].enabled !== false);
+  for (const n of names) {
+    const p = config.presets[n]; if (!p) continue;
+    const b = getCrop(n, p);
+    if (selected) {                      // dim everything outside the selected crop
+      c.fillStyle = "rgba(0,0,0,.55)";
+      c.beginPath(); c.rect(0, 0, src.width, src.height);
+      c.rect(b.x * scale, b.y * scale, b.w * scale, b.h * scale); c.fill("evenodd");
+    }
+    c.strokeStyle = css("--accent"); c.globalAlpha = selected ? 1 : .7;
+    c.strokeRect(b.x * scale, b.y * scale, b.w * scale, b.h * scale);
+    c.globalAlpha = 1; c.fillStyle = css("--accent"); c.font = "13px system-ui";
+    c.fillText(n, b.x * scale + 6, b.y * scale + 16);
+  }
+  const box = (f, colour) => {
+    const hw = HEAD_ASPECT * (f.chin - f.top) / 2;
+    c.strokeStyle = colour;
+    c.strokeRect((f.cx - hw) * scale, f.top * scale, 2 * hw * scale, (f.chin - f.top) * scale);
+    c.strokeStyle = css("--eye");
+    c.beginPath(); c.moveTo((f.cx - hw) * scale, f.eye * scale); c.lineTo((f.cx + hw) * scale, f.eye * scale); c.stroke();
+  };
+  const inGroup = head && head.group;
+  faces.forEach((f, i) => box(f, inGroup || i === selFace ? css("--head") : "#8a8a8a"));
+  if (inGroup) {
+    c.setLineDash([8, 5]); c.strokeStyle = css("--head");
+    c.strokeRect(head.x0 * scale, head.top * scale, (head.x1 - head.x0) * scale, (head.chin - head.top) * scale);
+    c.strokeStyle = css("--eye");
+    c.beginPath(); c.moveTo(head.x0 * scale, head.eye * scale); c.lineTo(head.x1 * scale, head.eye * scale); c.stroke();
+    c.setLineDash([]);
+  }
+  if (drag && drag.b) {
+    const top = Math.min(drag.a.y, drag.b.y), chin = Math.max(drag.a.y, drag.b.y);
+    box({ cx: (drag.a.x + drag.b.x) / 2, top, chin, eye: top + DEFAULT_EYE * (chin - top) }, css("--head"));
+  }
+}
+
+function drawPreview(canvas, p, name) {
+  const w = 600, h = Math.round(w * p.height / p.width);
+  canvas.width = w; canvas.height = h;
+  const c = canvas.getContext("2d");
+  let b = null;
+  if (img) {
+    b = getCrop(name, p);
+    c.imageSmoothingQuality = "high";
+    c.drawImage(img, b.x, b.y, b.w, b.h, 0, 0, w, h);
+  } else { c.fillStyle = "#0c0d10"; c.fillRect(0, 0, w, h); }
+  if ($("guides").checked) {
+    const zone = p.safe_zone || "none";
+    if (zone === "hero-copy") {
+      const [x0, x1] = p.target_x < 0.5 ? COPY_ZONE_X_RIGHT : COPY_ZONE_X_LEFT;
+      c.fillStyle = "rgba(255,204,0,.16)"; c.strokeStyle = css("--accent"); c.setLineDash([6, 4]);
+      c.fillRect(x0 * w, COPY_ZONE_Y[0] * h, (x1 - x0) * w, (COPY_ZONE_Y[1] - COPY_ZONE_Y[0]) * h);
+      c.strokeRect(x0 * w, COPY_ZONE_Y[0] * h, (x1 - x0) * w, (COPY_ZONE_Y[1] - COPY_ZONE_Y[0]) * h);
+      c.setLineDash([]); c.fillStyle = css("--accent"); c.font = "13px system-ui";
+      c.fillText("copy area", x0 * w + 8, COPY_ZONE_Y[0] * h + 18);
+    } else if (zone === "eyeline-band") {
+      c.fillStyle = "rgba(255,92,138,.22)";
+      c.fillRect(0, (p.eye_y - EYELINE_TOLERANCE) * h, w, 2 * EYELINE_TOLERANCE * h);
+    } else if (zone === "circle-mask") {
+      c.fillStyle = "rgba(0,0,0,.6)";
+      c.beginPath(); c.rect(0, 0, w, h);
+      c.arc(w / 2, h / 2, Math.min(w, h) / 2, 0, Math.PI * 2); c.fill("evenodd");
+    }
+    c.lineWidth = 1; c.setLineDash([4, 4]);
+    c.strokeStyle = css("--eye");
+    c.beginPath(); c.moveTo(0, p.eye_y * h); c.lineTo(w, p.eye_y * h); c.stroke();
+    c.strokeStyle = css("--head");
+    c.beginPath(); c.moveTo(p.target_x * w, 0); c.lineTo(p.target_x * w, h); c.stroke();
+    c.setLineDash([]);
+  }
+  return b;
+}
+
+function render() {
+  drawSource();
+  for (const card of document.querySelectorAll(".card")) {
+    const name = card.dataset.name, p = config.presets[name];
+    card.classList.toggle("off", p.enabled === false);
+    card.classList.toggle("sel", selected === name);
+    card.querySelector("h3 span").textContent = `${p.width}×${p.height}`;
+    const b = drawPreview(card.querySelector("canvas"), p, name);
+    const ul = card.querySelector("ul"); ul.replaceChildren();
+    const lines = !img ? [] : b.warnings.length ? b.warnings : ["framing targets met"];
+    for (const t of lines) {
+      const li = document.createElement("li");
+      li.textContent = t; if (!b.warnings.length) li.className = "ok";
+      ul.append(li);
+    }
+    card.querySelector(".dl").disabled = !img;
+    const badge = card.querySelector(".badge");
+    badge.hidden = !manifest || !img;
+    if (manifest && img) {
+      const cli = !!(b && b.pinned);
+      badge.className = "badge " + (cli ? "cli" : "live");
+      badge.textContent = cli ? "CLI crop_box" : "browser preview: re-run the CLI to make it real";
+    }
+    const v = manifest?.variations?.[name];
+    card.querySelector(".alt").hidden = !v;
+    if (v) card.querySelector(".alt code").textContent =
+      variationFilename(manifest.slug, name, v, v.alt_text, v.file.slice(v.file.lastIndexOf(".")));
+  }
+  $("copyCli").disabled = !img;
+  $("saveAlt").disabled = !manifest;
+  $("saveSync").disabled = !(manifest && current && current.dir);
+}
+
+// ---- preset cards ----------------------------------------------------------
+function buildCards() {
+  const wrap = $("cards"); wrap.replaceChildren();
+  for (const [name, p] of Object.entries(config.presets)) {
+    const card = document.createElement("article");
+    card.className = "card"; card.dataset.name = name;
+    card.innerHTML = `
+      <header><h3 title="Show this crop on the source"><b></b><span></span></h3>
+        <label class="row"><input type="checkbox" data-k="enabled"> on</label>
+        <button class="dl">PNG</button></header>
+      <canvas></canvas><span class="badge" hidden></span><ul></ul>
+      <label class="alt" hidden>Alt text<textarea rows="2" placeholder="Describe what this crop shows"></textarea><code></code></label>
+      <details><summary>Adjust</summary><div class="fields">
+        <label class="wide">Label<input type="text" data-k="label"></label>
+        <label>Width<input type="number" min="1" step="1" data-k="width"></label>
+        <label>Height<input type="number" min="1" step="1" data-k="height"></label>
+        ${["eye_y", "target_x", "head_to_frame"].map(k => `
+          <label class="wide">${k}<span class="row"><input type="range" min="0.05" max="0.95" step="0.01" data-k="${k}"><output></output></span></label>`).join("")}
+        <label class="wide">safe_zone<select data-k="safe_zone">${SAFE_ZONES.map(z => `<option>${z}</option>`).join("")}</select></label>
+      </div></details>`;
+    card.querySelector("h3 b").textContent = p.label || name;
+    const ta = card.querySelector(".alt textarea"), mv = manifest?.variations?.[name];
+    if (mv) ta.value = mv.alt_text || mv.previous_alt_text || "";
+    if (mv && !mv.alt_text && mv.previous_alt_text) ta.title = "Stale: written for an earlier crop box. Edit to confirm.";
+    ta.oninput = () => { const v = manifest.variations[name]; v.alt_text = ta.value.trim(); render(); };
+    card.querySelector("h3").onclick = () => { selected = selected === name ? null : name; render(); };
+    for (const input of card.querySelectorAll("[data-k]")) {
+      const k = input.dataset.k;
+      if (input.type === "checkbox") input.checked = p[k] !== false;
+      else input.value = p[k] ?? (k === "safe_zone" ? "none" : "");
+      const out = input.parentElement.querySelector("output");
+      if (out) out.textContent = Number(p[k]).toFixed(2);
+      input.oninput = () => {
+        if (input.type === "checkbox") p[k] = input.checked;
+        else if (input.type === "text" || input.tagName === "SELECT") p[k] = input.value;
+        else {
+          const v = Number(input.value);
+          if (!(v > 0)) return;                       // ignore half-typed numbers
+          p[k] = input.type === "number" ? Math.round(v) : v;
+        }
+        if (FRAMING_KEYS.includes(k)) delete pinned[name];
+        if (out) out.textContent = Number(p[k]).toFixed(2);
+        if (k === "label") card.querySelector("h3 b").textContent = p.label || name;
+        render();
+      };
+    }
+    card.querySelector(".dl").onclick = () => {
+      const b = getCrop(name, p);
+      const c = Object.assign(document.createElement("canvas"), { width: p.width, height: p.height });
+      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, b.x, b.y, b.w, b.h, 0, 0, p.width, p.height);
+      c.toBlob(blob => download(URL.createObjectURL(blob), variationFilename(currentSlug(), name, p, manifest?.variations?.[name]?.alt_text, ".png")));
+    };
+    wrap.append(card);
+  }
+}
+
+$("guides").onchange = render;
+$("copyCli").onclick = async () => {
+  const path = manifest ? `output/${manifest.slug}/${manifest.original}` : imgName;
+  const quoted = "'" + path.replace(/'/g, "'\\''") + "'";
+  const arg = f => ` --head ${[f.cx, f.top, f.chin, f.eye].map(Math.round).join(",")}`;
+  const h = !head ? "" : head.group ? " --group" + faces.map(arg).join("") : arg(head);
+  const cmd = `./crop_presets.py ${quoted}${h}`;
+  try { await navigator.clipboard.writeText(cmd); status(`Copied: ${cmd}`); }
+  catch { status(`Copy this: ${cmd}`); }
+};
+
+// ---- output folder (CLI results) ---------------------------------------------
+// folders: name -> { get(fileName) -> Promise<File|null>, dir: FileSystemDirectoryHandle|null }
+let current = null, rootDir = null;
+const canWrite = "showDirectoryPicker" in window;
+
+$("dirFile").parentElement.onclick = async e => {
+  if (!canWrite) return;                       // Safari/Firefox: fall through to the file input
+  e.preventDefault();
+  let handle;
+  try { handle = await showDirectoryPicker({ mode: "readwrite" }); }
+  catch (err) { if (err.name !== "AbortError") status(`Could not open the folder: ${err.message}`, true); return; }
+  const wrap = dir => ({ dir, get: async n => { try { return await (await dir.getFileHandle(n)).getFile(); } catch { return null; } } });
+  folders = {}; rootDir = null;
+  if (await wrap(handle).get("alt-text.json")) folders[handle.name] = wrap(handle);
+  else {
+    rootDir = handle;
+    for await (const [name, h] of handle.entries())
+      if (h.kind === "directory" && await wrap(h).get("alt-text.json")) folders[name] = wrap(h);
+  }
+  listFolders();
+};
+$("dirFile").onchange = e => {
+  const byDir = {};
+  for (const f of e.target.files) {
+    const parts = f.webkitRelativePath.split("/");
+    ((byDir[parts.slice(0, -1).join("/")] ||= {})[parts.at(-1)]) = f;
+  }
+  e.target.value = ""; folders = {}; rootDir = null;
+  for (const [dir, files] of Object.entries(byDir))
+    if (files["alt-text.json"]) folders[dir.split("/").at(-1)] = { dir: null, get: async n => files[n] || null };
+  listFolders();
+};
+function listFolders() {
+  const names = Object.keys(folders).sort();
+  if (!names.length) return status("No alt-text.json in that folder. Pick output/ or output/<slug>/.", true);
+  const sel = $("folderSel");
+  sel.replaceChildren(...names.map(n => Object.assign(document.createElement("option"), { value: n, textContent: n })));
+  sel.hidden = names.length < 2;
+  openFolder(names[0]);
+}
+$("folderSel").onchange = e => openFolder(e.target.value);
+
+async function openFolder(name) {
+  const entry = folders[name];
+  let m;
+  try { m = JSON.parse(await (await entry.get("alt-text.json")).text()); }
+  catch (err) { return status(`alt-text.json in ${name} is not valid JSON: ${err.message}`, true); }
+  const file = await entry.get(m.original);
+  if (!file) return status(`${name}: ${m.original} is missing.`, true);
+  const el = new Image();
+  el.onload = () => {
+    img = el; imgName = m.original; manifest = m; current = entry; selected = null;
+    faces = (m.faces && m.faces.length ? m.faces : m.head && !m.head.group ? [m.head] : []).map(bare);
+    selFace = Math.max(0, (m.faces || []).findIndex(f => f.selected));
+    groupMode = !!(m.head && m.head.group); facesDirty = false;
+    $("group").checked = groupMode; head = m.head || null;
+    $("drop").style.display = "none"; $("src").style.display = "block";
+    repin(); buildCards(); render();
+    const n = Object.keys(pinned).length, total = Object.keys(m.variations || {}).length;
+    status(`${m.slug}: ${n} of ${total} crops shown with the CLI's crop_box` +
+      (n < total ? "; the rest use presets that differ from the ones the CLI ran with." : ".") +
+      (entry.dir ? "" : " Read-only here: use Download alt-text.json."));
+  };
+  el.onerror = () => status(`The browser could not decode ${m.original}.`, true);
+  el.src = URL.createObjectURL(file);
+}
+
+$("saveAlt").onclick = () => {
+  const blob = new Blob([JSON.stringify(manifest, null, 2) + "\n"], { type: "application/json" });
+  download(URL.createObjectURL(blob), "alt-text.json");
+  status(`Saved. Move it to output/${manifest.slug}/alt-text.json, then run ./crop_presets.py --sync to rename the files.`);
+};
+
+// ---- direct save (File System Access API) ------------------------------------
+const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".png": "image/png" };
+const round1 = o => o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "number" && !Number.isInteger(v) ? Math.round(v * 10) / 10 : v]));
+async function writeFile(dir, name, data) {
+  const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  await w.write(data); await w.close();
+}
+function renderCrop(box, p, ext) {
+  const c = Object.assign(document.createElement("canvas"), { width: p.width, height: p.height });
+  const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+  if (ext !== ".png") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, p.width, p.height); }
+  ctx.drawImage(img, box[0], box[1], box[2] - box[0], box[3] - box[1], 0, 0, p.width, p.height);
+  return new Promise((ok, fail) => c.toBlob(b => b && b.type === MIME[ext] ? ok(b) : fail(new Error(`this browser cannot encode ${ext}`)), MIME[ext], 0.88));
+}
+// Mirror of write_readme in crop_presets.py.
+function readmeText(m) {
+  const cell = s => String(s).replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const lines = [`# ${m.slug}`, "",
+    `- Source file: \`${m.source_file}\` (${m.source_size[0]}x${m.source_size[1]}), kept untouched as \`${m.original}\``,
+    `- Head: ${m.head_source}` + ((m.faces_found || 0) > 1 ? ` (${m.faces_found} faces found)` : ""),
+    `- Presets version: ${m.presets_version}`, "",
+    "| Component | Size | File | Alt text | Status | Warnings |", "|---|---|---|---|---|---|"];
+  for (const [name, v] of Object.entries(m.variations))
+    lines.push(`| ${cell(v.label || name)} (\`${name}\`) | ${v.width}x${v.height} | \`${v.file}\` | ${cell(v.alt_text || "")} | ${v.alt_status} | ${cell((v.warnings || []).join("; ") || "none")} |`);
+  lines.push("", "Generated by `crop_presets.py`. Edit alt text in `alt-text.json`, then run `./crop_presets.py --sync`.", "");
+  return lines.join("\n");
+}
+
+$("saveSync").onclick = async () => {
+  const dir = current.dir, m = manifest, iw = img.naturalWidth, ih = img.naturalHeight;
+  const done = { rendered: [], renamed: [], removed: [] };
+  $("saveSync").disabled = true;
+  try {
+    if ((await dir.requestPermission?.({ mode: "readwrite" })) === "denied") throw new Error("write permission was refused");
+    const exts = Object.values(m.variations || {}).map(v => v.file.slice(v.file.lastIndexOf(".")));
+    const origExt = m.original.slice(m.original.lastIndexOf("."));
+    const defaultExt = exts[0] || (MIME[origExt] ? origExt.replace(".jpeg", ".jpg") : ".jpg");
+    m.variations ||= {};
+    const names = new Set([...Object.keys(m.variations), ...Object.keys(config.presets).filter(n => config.presets[n].enabled !== false)]);
+    for (const name of names) {
+      const p = config.presets[name]; let v = m.variations[name];
+      const crop = p ? getCrop(name, p) : null;
+      const mustRender = p && p.enabled !== false && !crop.pinned;
+      if (!v && !mustRender) continue;
+      const ext = v ? v.file.slice(v.file.lastIndexOf(".")) : defaultExt, oldFile = v && v.file;
+      const alt = ((v && v.alt_text) || "").trim();
+      const newFile = variationFilename(m.slug, name, mustRender ? p : v, alt, ext);
+      if (mustRender) {
+        const l = Math.round(crop.x), t = Math.round(crop.y);
+        const box = [l, t, Math.min(iw, l + Math.max(1, Math.round(crop.w))), Math.min(ih, t + Math.max(1, Math.round(crop.h)))];
+        await writeFile(dir, newFile, await renderCrop(box, p, ext));
+        v = m.variations[name] = { ...(v || {}), label: p.label || name, file: newFile, width: p.width, height: p.height, crop_box: box,
+          framing: { eye_y: p.eye_y, target_x: p.target_x, head_to_frame: p.head_to_frame }, safe_zone: p.safe_zone || "none",
+          achieved: crop.achieved && Object.fromEntries(Object.entries(crop.achieved).map(([k, x]) => [k, Math.round(x * 1e4) / 1e4])),
+          warnings: crop.warnings, alt_text: alt, rendered_by: "dashboard" };
+        done.rendered.push(newFile);
+      } else if (newFile !== oldFile) {            // same pixels, new name: copy the bytes, no re-encode
+        const old = await current.get(oldFile);
+        if (!old) throw new Error(`${oldFile} is missing; re-run the CLI for ${name}`);
+        await writeFile(dir, newFile, old);
+        done.renamed.push(`${oldFile} -> ${newFile}`);
+      }
+      if (oldFile && oldFile !== newFile) { await dir.removeEntry(oldFile).catch(() => {}); done.removed.push(oldFile); }
+      v.file = newFile; v.alt_text = alt;
+      if (alt) delete v.previous_alt_text;
+      v.alt_status = alt ? "current" : v.previous_alt_text ? "stale" : "pending";
+    }
+    if (facesDirty || groupMode !== !!(m.head && m.head.group)) {
+      m.head = round1(head); m.head_source = !head ? "none" : head.group ? "group" : "manual";
+      const members = head && head.group ? faces : faces.length ? [faces[selFace] || faces[0]] : [];
+      m.faces = faces.map((f, i) => ({ ...round1(f), index: i + 1, selected: members.includes(f) }));
+      m.faces_found = faces.length; facesDirty = false;
+    }
+    await writeFile(dir, "alt-text.json", JSON.stringify(m, null, 2) + "\n");
+    await writeFile(dir, "README.md", readmeText(m));
+    let indexNote = " Run ./crop_presets.py --sync to refresh output/index.json.";
+    if (rootDir) {
+      let index = { images: {} };
+      try { index = JSON.parse(await (await (await rootDir.getFileHandle("index.json")).getFile()).text()); } catch { /* rebuilt below */ }
+      (index.images ||= {})[dir.name] = { folder: dir.name, source_file: m.source_file, original: m.original, presets_version: m.presets_version,
+        variations: Object.fromEntries(Object.entries(m.variations).map(([n, v]) => [n, v.file])),
+        alt_pending: Object.entries(m.variations).filter(([, v]) => v.alt_status !== "current").map(([n]) => n).sort() };
+      await writeFile(rootDir, "index.json", JSON.stringify(index, null, 2) + "\n");
+      indexNote = "";
+    }
+    repin(); buildCards(); render();
+    status(`Saved to ${dir.name}/: ${done.rendered.length} crop(s) re-exported, ${done.renamed.length} renamed, ${done.removed.length} old file(s) deleted.` + indexNote);
+  } catch (err) {
+    status(`Save failed: ${err.message}. Some files may already have been written; reopen the folder to see its state, or use Download alt-text.json.`, true);
+  }
+  render();
+  return done;
+};
+
+buildCards(); render();
+</script>
+</body>
+</html>

@@ -1,0 +1,168 @@
+# Image-framing toolkit
+
+Crops portraits to fixed component sizes so that eyes, head position and head
+size are consistent across a site.
+
+## Files
+
+| File | Role |
+|---|---|
+| `presets.json` | Shared config: one entry per component. Read by the CLI and the dashboard. |
+| `crop_presets.py` | CLI. Finds the head, crops every enabled preset, writes `output/<slug>/`. |
+| `framing-dashboard.html` | Single-file browser tool: preview crops, tune presets, review CLI output, enter alt text. No build step. |
+| `models/yunet_n_640_640.onnx` | YuNet face detector weights, from the YuNet authors' repo (ShiqiYu/libfacedetection.train). Required for detection. |
+| `requirements.txt` | Locked dependency ranges. |
+| `.claude/skills/alt-text-sync/SKILL.md` | Skill that writes per-variation alt text and syncs file names and markup. |
+
+## Commands
+
+```bash
+pip install -r requirements.txt
+./crop_presets.py --list                         # show presets
+./crop_presets.py photo.jpg                      # all enabled presets -> output/photo/
+./crop_presets.py photo.jpg -p hero -p card      # selected presets
+./crop_presets.py photo.jpg --format webp        # jpg | png | webp
+./crop_presets.py team.jpg --face 2              # several faces: frame the 2nd from the left (default: largest)
+./crop_presets.py team.jpg --group               # frame every detected face together
+./crop_presets.py team.jpg --group-auto          # same, ignoring faces under 60% of the tallest
+./crop_presets.py team.jpg --group --head 115,235,397,315 --head 520,236,419,327   # manual group
+./crop_presets.py photo.jpg --head 812,140,610,372   # manual head: cx,top,chin[,eye_y] in source px
+./crop_presets.py --sync                         # after editing alt_text: rename files, rebuild README/index
+./crop_presets.py photo.jpg --dry-run            # report boxes and warnings only
+./crop_presets.py photo.jpg --debug              # also write debug.jpg with faces and boxes drawn
+./crop_presets.py shots/*.jpg --strict           # exit 2 if any crop has a warning
+python3 -m http.server 8000                      # then open /framing-dashboard.html
+```
+
+## Output layout
+
+```
+output/
+  index.json                         rebuilt from every <slug>/alt-text.json
+  <slug>/
+    original.<ext>                   byte-for-byte copy of the source
+    alt-text.json                    manifest: head, crop boxes, alt text
+    README.md                        generated summary table
+    <slug>__<component>__<W>x<H>__<alt-slug>.<ext>
+```
+
+- `<slug>` is the source file name, lower-cased, non-alphanumerics to `-`.
+  Two sources that produce the same slug collide; the CLI refuses the second
+  unless `--force`.
+- `<alt-slug>` is the first 60 characters of the slugified alt text, or
+  `pending-alt` when there is none.
+- **File names follow alt text.** Editing `alt_text` and running `--sync`
+  renames the file. Anything that references a variation by name must be
+  updated after a sync (the alt-text-sync skill does this). Never rename
+  variation files by hand.
+- Re-running a crop keeps alt text whose `crop_box` is unchanged. If the box
+  changed, the text moves to `previous_alt_text`, `alt_status` becomes `stale`
+  and the file goes back to `__pending-alt`.
+- `crop_box` is `[left, top, right, bottom]` in upright pixels, i.e. after the
+  EXIF orientation is applied. `original.<ext>` keeps its EXIF tag untouched.
+- Running the CLI on `output/<slug>/original.<ext>` updates that folder in
+  place.
+
+## Several people in one photo
+
+- Default: the largest face is framed. The CLI says how many it found.
+- `--face N`: frame the Nth face counted from the left. `--debug` writes
+  `debug.jpg` with every face numbered.
+- `--group`: one synthetic subject is built from all faces. Its box is the
+  union of the head boxes; `target_x` is applied to the centre of that union
+  and `eye_y` to the median eye line. `head_to_frame` is applied to the median
+  head height, then the frame grows until the union plus 20% of its width on
+  each side (`GROUP_PAD`) fits around `target_x`, and every crown and chin fits
+  around `eye_y`. So heads come out at the preset's size or smaller, never
+  larger. Safe-zone checks use the union box. A `group is cut off by the frame`
+  warning means the source is not wide or tall enough.
+- `--group-auto`: as `--group`, but faces under 60% of the tallest are dropped
+  first (passers-by, people in the background). If one face is left it is
+  framed alone.
+- `--face` cannot be combined with `--group`, `--group-auto` or `--head`.
+  Several `--head` values require `--group`.
+- The dashboard's Group Mode toggle does the same with marked heads (each drag
+  adds one) or with the faces stored in an opened output folder.
+
+## Preset fields
+
+- `width`, `height`: output size in pixels.
+- `eye_y`: where the eye line sits, as a fraction of frame height from the top.
+- `target_x`: where the head centre sits, as a fraction of frame width from the left.
+- `head_to_frame`: head height, crown to chin, divided by frame height.
+- `safe_zone`:
+  - `hero-copy`: UI copy block on the side opposite the subject
+    (x 0.50-0.95 or 0.05-0.50, y 0.15-0.85). Warns if the head overlaps it.
+  - `eyeline-band`: horizontal band of ±0.04 around `eye_y`. Warns if the eyes
+    land outside it.
+  - `circle-mask`: inscribed circle (`border-radius: 50%`) for 1:1 avatars.
+    Warns if the head box is clipped by it.
+  - `none`.
+- `enabled`: `false` skips the preset unless it is named with `-p`.
+- `label`: display name.
+
+## Rules for changes
+
+- **The CLI is the authority on crop boxes.** The dashboard's "Open output
+  folder" loads `crop_box` from `alt-text.json` and draws exactly that (green
+  "CLI crop_box" badge). The dashboard's own `computeCrop` / `checkSafeZone`
+  are a preview used only when there is no CLI result, or after the head or a
+  preset's framing has been changed in the browser (amber badge). They still
+  mirror `compute_crop` / `check_safe_zone` / `group_head` and the constants
+  block in `crop_presets.py`: change both in the same edit. They agree to
+  within 1px.
+- **"Save & Sync Directly to Folder" makes the dashboard a second writer.** It
+  needs Chrome or Edge and an `http://localhost` page (File System Access
+  API). It writes `alt-text.json` and `README.md`, updates `index.json` when
+  `output/` itself was opened, renames files whose alt text changed by copying
+  their bytes, and re-exports through a canvas only the crops shown with the
+  amber badge. Those are marked `"rendered_by": "dashboard"` and are encoded
+  by the browser, not Pillow. `readmeText` in the dashboard mirrors
+  `write_readme`. Elsewhere (Safari, Firefox, `file://`) only "Download
+  alt-text.json" works, followed by `--sync`.
+- Slider changes made in the dashboard are saved into the crops and the
+  manifest but not into `presets.json`. Use "Export presets.json" as well, or
+  the next CLI run will crop with the old values and mark the alt text stale.
+- `slugify` / `variation_filename` (Python) and `slugify` /
+  `variationFilename` (dashboard) must also match, or the dashboard's file-name
+  preview lies.
+- The `DEFAULTS` object in the dashboard is a copy of `presets.json`. Update it
+  when the defaults change.
+- Adding a `safe_zone` value means: the `SAFE_ZONES` list in both files, the
+  check in both files, the overlay in `drawPreview`, and the field list above.
+- Bump `version` in `presets.json` when a preset's framing or size changes.
+- `alt-text.json` is written by the CLI and edited by people, the skill and
+  the dashboard. The CLI owns every field except `alt_text` and `subject`.
+- `README.md` and `index.json` are generated. Do not edit them.
+- Keep the dashboard a single self-contained file with no external requests.
+
+## Verifying a change
+
+There is no test suite. After touching the maths or the layout:
+
+1. Run the CLI on a photo, then again with `--dry-run`; the boxes printed must
+   match `crop_box` in the manifest.
+2. Serve the folder, use "Open output folder" in the dashboard, and confirm
+   every card shows the green badge.
+3. Write an `alt_text`, run `--sync`, and confirm the file was renamed and
+   `index.json` no longer lists it under `alt_pending`.
+4. Variation files must come out at exactly the preset's `width` x `height`.
+
+## Known limits
+
+- Detection needs the model file in `models/`. Without it the CLI stops and
+  asks for `--model` or `--head`.
+- `requirements.txt` pins OpenCV below 5. `cv2.FaceDetectorYN` exists in 5.x
+  as well, but this toolkit has only been run on 4.x.
+- Group framing only knows about faces. It does not see bodies, so a tall
+  standing person next to seated ones is framed by head position alone.
+- A wide group rarely fits `testimonial` (circle) or `tri-hero` (portrait);
+  expect warnings there.
+- The crown is estimated as one eye-to-chin distance above the eyes
+  (`CROWN_FROM_EYES`). Tall hair and hats sit above that; use `--head`.
+- The crop never extends past the source. When the source is too tight the
+  targets are missed and a warning says by how much. `hero` in particular
+  needs a wide shot with the subject well off-centre.
+- Without the File System Access API the dashboard cannot write to disk:
+  "Download alt-text.json" saves the file, which has to be moved into
+  `output/<slug>/` before `--sync`.

@@ -1,0 +1,55 @@
+{
+  "version": "1.0.0",
+  "presets": {
+    "hero": {
+      "label": "Hero Banner",
+      "width": 1920,
+      "height": 800,
+      "eye_y": 0.33,
+      "target_x": 0.25,
+      "head_to_frame": 0.32,
+      "safe_zone": "hero-copy",
+      "enabled": true
+    },
+    "tri-hero": {
+      "label": "Tri-Hero Column",
+      "width": 800,
+      "height": 1000,
+      "eye_y": 0.33,
+      "target_x": 0.50,
+      "head_to_frame": 0.26,
+      "safe_zone": "eyeline-band",
+      "enabled": true
+    },
+    "testimonial": {
+      "label": "Testimonial Avatar",
+      "width": 600,
+      "height": 600,
+      "eye_y": 0.38,
+      "target_x": 0.50,
+      "head_to_frame": 0.44,
+      "safe_zone": "circle-mask",
+      "enabled": true
+    },
+    "featured": {
+      "label": "Featured Editorial",
+      "width": 1200,
+      "height": 800,
+      "eye_y": 0.33,
+      "target_x": 0.33,
+      "head_to_frame": 0.30,
+      "safe_zone": "none",
+      "enabled": true
+    },
+    "card": {
+      "label": "Grid Card",
+      "width": 800,
+      "height": 600,
+      "eye_y": 0.33,
+      "target_x": 0.50,
+      "head_to_frame": 0.38,
+      "safe_zone": "none",
+      "enabled": true
+    }
+  }
+}
