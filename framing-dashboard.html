@@ -79,7 +79,11 @@
   <label class="btn" style="display:flex;gap:6px;align-items:center" title="Frame every marked head together"><input id="group" type="checkbox"> Group Mode</label>
   <label class="btn" style="display:flex;gap:6px;align-items:center"><input id="guides" type="checkbox" checked> Guides</label>
   <button id="copyCli" disabled>Copy CLI command</button>
+  <select id="fmt" title="Format for crops made here" disabled>
+    <option value="">Format: same as photo</option><option value="jpg">Format: JPG</option>
+    <option value="webp">Format: WebP</option><option value="png">Format: PNG</option></select>
   <button id="saveAlt" disabled>Download alt-text.json</button>
+  <button id="zipAll" disabled title="Every crop, the original and alt-text.json in one .zip">Download .zip</button>
   <button id="saveSync" disabled title="Needs Chrome or Edge, served over http://localhost">Save &amp; Sync Directly to Folder</button>
   <button id="export" class="primary">Export presets.json</button>
 </header>
@@ -87,12 +91,12 @@
 <main>
   <section id="stage">
     <h2>Source</h2>
-    <div id="drop">Drop a portrait here, or use “Open image”.</div>
+    <div id="drop">Drop a photo here, or use “Open image”.<br>Faces are found automatically. Nothing is uploaded: the photo stays in this browser.</div>
     <canvas id="src"></canvas>
     <p id="help"><b>Drag</b> from the crown of the head to the chin to mark the head.
       Then <b>click</b> on the eyes to set the eye line. With <b>Group Mode</b> on, each drag adds another head
       and the crops frame everyone together. Click a preset title to show its crop here.
-      <b>Open output folder</b> loads an image the CLI has processed, with the CLI's exact crop boxes.</p>
+      <b>Open output folder</b> reopens a photo saved earlier.</p>
     <div id="status"></div>
   </section>
   <section>
@@ -101,11 +105,12 @@
   </section>
 </main>
 
+<script src="vendor/ort/ort.wasm.min.js"></script>
+<script src="face-detect.js"></script>
 <script>
 "use strict";
 // ---- shared constants (keep in sync with crop_presets.py) -------------------
 const HEAD_ASPECT = 0.75, DEFAULT_EYE = 0.50, GROUP_PAD = 0.20;
-const FACE_CROWN = 0.30, FACE_EYE = 0.39;           // face box -> head conversion
 const COPY_ZONE_Y = [0.15, 0.85];
 const COPY_ZONE_X_RIGHT = [0.50, 0.95], COPY_ZONE_X_LEFT = [0.05, 0.50];
 const EYELINE_TOLERANCE = 0.04, DRIFT_TOLERANCE = 0.01;
@@ -124,6 +129,7 @@ let config = structuredClone(DEFAULTS);
 let img = null, imgName = "photo.jpg", head = null, selected = null;
 let faces = [], selFace = 0;   // marked or detected heads; `head` is derived from them
 let groupMode = false, facesDirty = false;
+let draft = false, srcFile = null;   // draft: a photo opened here, not yet saved to a folder
 let manifest = null;      // alt-text.json of the opened output folder, if any
 let pinned = {};          // preset name -> {x,y,w,h,warnings} taken from the CLI's crop_box
 let folders = {};         // output folder name -> {manifest: File, files: {name: File}}
@@ -151,7 +157,7 @@ function getCrop(name, p) {
 }
 function repin() {
   pinned = {};
-  if (!manifest) return;
+  if (!manifest || draft) return;
   for (const [name, v] of Object.entries(manifest.variations || {})) {
     const p = config.presets[name];
     if (!p || p.width !== v.width || p.height !== v.height) continue;
@@ -279,33 +285,60 @@ function status(msg, bad) {
 }
 
 // ---- image loading ---------------------------------------------------------
+const extOf = n => n.includes(".") ? n.slice(n.lastIndexOf(".")).toLowerCase() : "";
+function draftExt() {
+  const f = $("fmt").value, e = extOf(imgName).replace(".jpeg", ".jpg");
+  return f ? "." + f : [".jpg", ".png", ".webp"].includes(e) ? e : ".jpg";
+}
+// In a draft every enabled preset gets a variation record up front, so alt text can be typed before saving.
+function ensureStubs() {
+  if (!draft) return;
+  const ext = draftExt();
+  for (const [name, p] of Object.entries(config.presets)) {
+    if (p.enabled === false) continue;
+    const v = manifest.variations[name] ||= { label: p.label || name, alt_text: "", alt_status: "pending" };
+    v.width = p.width; v.height = p.height;
+    v.file = variationFilename(manifest.slug, name, p, v.alt_text, ext);
+  }
+}
+const stamp = (list, members) => list.map((f, i) => ({ ...round1(f), index: i + 1, selected: members.includes(f) }));
+
 function loadImage(file) {
   if (!file || !file.type.startsWith("image/")) return status("That is not an image file.", true);
   const el = new Image();
   el.onload = async () => {
-    img = el; imgName = file.name; head = null; manifest = null; pinned = {};
-    faces = []; selFace = 0; facesDirty = false; current = null;
+    img = el; imgName = file.name; srcFile = file; head = null; pinned = {};
+    faces = []; selFace = 0; facesDirty = false; current = null; rootDir = null; draft = true;
+    groupMode = $("group").checked;
+    manifest = { schema: 1, slug: slugify(file.name.replace(/\.[^.]+$/, "")) || "image", source_file: file.name,
+      original: "original" + (extOf(file.name) || ".jpg"), source_size: [img.naturalWidth, img.naturalHeight],
+      presets_version: config.version, head: null, head_source: "none", faces_found: 0, faces: [], subject: "", variations: {} };
+    ensureStubs();
     $("folderSel").hidden = true; buildCards();
     $("drop").style.display = "none"; $("src").style.display = "block";
-    status(`${file.name} · ${img.naturalWidth}×${img.naturalHeight}. Mark the head to frame the crops.`);
-    if ("FaceDetector" in window) {
-      try {
-        const found = await new FaceDetector({ fastMode: false }).detect(img);
-        if (found.length) {
-          faces = found.map(f => f.boundingBox).map(b => ({ cx: b.x + b.width / 2, top: b.y - FACE_CROWN * b.height,
-                   chin: b.y + b.height, eye: b.y + FACE_EYE * b.height })).sort((a, b) => a.cx - b.cx);
-          selFace = faces.reduce((best, f, i) => f.chin - f.top > faces[best].chin - faces[best].top ? i : best, 0);
-          facesDirty = true; refreshHead();
-          status(`${file.name} · ${faces.length} face(s) detected. Adjust by dragging crown-to-chin if it is off.`);
-        }
-      } catch { /* detector unavailable: manual marking */ }
-    }
+    status(`${file.name} · ${img.naturalWidth}×${img.naturalHeight}. Looking for faces…`);
+    render();
+    let found = null, why = "";
+    try { found = (await YuNet.detect(img)).map(f => round1(bare(f))); }
+    catch (err) { why = window.YuNet ? err.message : "the detector did not load"; }
+    if (img !== el) return;                           // another photo was opened meanwhile
+    if (found && found.length) {
+      faces = found;
+      selFace = faces.reduce((best, f, i) => f.chin - f.top > faces[best].chin - faces[best].top ? i : best, 0);
+      const group = groupMode && faces.length > 1;
+      manifest.head = group ? round1(groupHead(faces)) : faces[selFace];
+      manifest.head_source = group ? "group" : "detected";
+      manifest.faces = stamp(faces, group ? faces : [faces[selFace]]); manifest.faces_found = faces.length;
+      refreshHead();
+      status(`${file.name} · ${faces.length} face${faces.length > 1 ? "s found; the largest is framed. Turn on Group Mode to frame them together, or click another head's eyes to choose it" : " found"}. Drag crown-to-chin to correct it.`);
+    } else status(found ? `${file.name} · no face found. Drag from crown to chin to mark the head.`
+                        : `${file.name} · face detection is unavailable (${why}). Drag from crown to chin to mark the head.`, !found);
     render();
   };
   el.onerror = () => status("The browser could not decode that image.", true);
   el.src = URL.createObjectURL(file);
 }
-$("imgFile").onchange = e => loadImage(e.target.files[0]);
+$("imgFile").onchange = e => { loadImage(e.target.files[0]); e.target.value = ""; };
 addEventListener("dragover", e => { e.preventDefault(); $("drop").classList.add("over"); });
 addEventListener("dragleave", () => $("drop").classList.remove("over"));
 addEventListener("drop", e => { e.preventDefault(); $("drop").classList.remove("over"); loadImage(e.dataTransfer.files[0]); });
@@ -349,8 +382,8 @@ src.onpointerup = e => {
 // `head` is what the crops are framed on: one face, or the whole group.
 const bare = f => ({ cx: f.cx, top: f.top, chin: f.chin, eye: f.eye });
 function refreshHead() {
-  const wasGroup = !!manifest?.head?.group;
-  if (manifest && !facesDirty && groupMode === wasGroup) { head = manifest.head || null; repin(); return; }
+  const wasGroup = !!manifest?.head?.group, wantGroup = groupMode && faces.length > 1;
+  if (manifest && !facesDirty && wantGroup === wasGroup) { head = manifest.head || null; repin(); return; }
   head = !faces.length ? null : groupMode && faces.length > 1 ? groupHead(faces) : bare(faces[selFace] || faces[0]);
   pinned = {};
 }
@@ -444,6 +477,7 @@ function drawPreview(canvas, p, name) {
 }
 
 function render() {
+  ensureStubs();
   drawSource();
   for (const card of document.querySelectorAll(".card")) {
     const name = card.dataset.name, p = config.presets[name];
@@ -460,11 +494,12 @@ function render() {
     }
     card.querySelector(".dl").disabled = !img;
     const badge = card.querySelector(".badge");
-    badge.hidden = !manifest || !img;
-    if (manifest && img) {
+    badge.hidden = !manifest || !img || draft;
+    if (manifest && img && !draft) {
       const cli = !!(b && b.pinned);
       badge.className = "badge " + (cli ? "cli" : "live");
-      badge.textContent = cli ? "CLI crop_box" : "browser preview: re-run the CLI to make it real";
+      badge.textContent = cli ? (manifest.variations[name].rendered_by ? "matches the saved file" : "CLI crop_box")
+                              : "changed since the last save";
     }
     const v = manifest?.variations?.[name];
     card.querySelector(".alt").hidden = !v;
@@ -473,7 +508,9 @@ function render() {
   }
   $("copyCli").disabled = !img;
   $("saveAlt").disabled = !manifest;
-  $("saveSync").disabled = !(manifest && current && current.dir);
+  $("saveSync").disabled = !(manifest && canWrite && (draft || (current && current.dir)));
+  $("zipAll").disabled = !manifest;
+  $("fmt").disabled = !draft;
 }
 
 // ---- preset cards ----------------------------------------------------------
@@ -535,7 +572,7 @@ function buildCards() {
 
 $("guides").onchange = render;
 $("copyCli").onclick = async () => {
-  const path = manifest ? `output/${manifest.slug}/${manifest.original}` : imgName;
+  const path = manifest && !draft ? `output/${manifest.slug}/${manifest.original}` : imgName;
   const quoted = "'" + path.replace(/'/g, "'\\''") + "'";
   const arg = f => ` --head ${[f.cx, f.top, f.chin, f.eye].map(Math.round).join(",")}`;
   const h = !head ? "" : head.group ? " --group" + faces.map(arg).join("") : arg(head);
@@ -595,7 +632,7 @@ async function openFolder(name) {
   if (!file) return status(`${name}: ${m.original} is missing.`, true);
   const el = new Image();
   el.onload = () => {
-    img = el; imgName = m.original; manifest = m; current = entry; selected = null;
+    img = el; imgName = m.original; manifest = m; current = entry; selected = null; draft = false; srcFile = null;
     faces = (m.faces && m.faces.length ? m.faces : m.head && !m.head.group ? [m.head] : []).map(bare);
     selFace = Math.max(0, (m.faces || []).findIndex(f => f.selected));
     groupMode = !!(m.head && m.head.group); facesDirty = false;
@@ -605,7 +642,7 @@ async function openFolder(name) {
     const n = Object.keys(pinned).length, total = Object.keys(m.variations || {}).length;
     status(`${m.slug}: ${n} of ${total} crops shown with the CLI's crop_box` +
       (n < total ? "; the rest use presets that differ from the ones the CLI ran with." : ".") +
-      (entry.dir ? "" : " Read-only here: use Download alt-text.json."));
+      (entry.dir ? "" : " Read-only here: use Download .zip to get the updated folder."));
   };
   el.onerror = () => status(`The browser could not decode ${m.original}.`, true);
   el.src = URL.createObjectURL(file);
@@ -614,7 +651,7 @@ async function openFolder(name) {
 $("saveAlt").onclick = () => {
   const blob = new Blob([JSON.stringify(manifest, null, 2) + "\n"], { type: "application/json" });
   download(URL.createObjectURL(blob), "alt-text.json");
-  status(`Saved. Move it to output/${manifest.slug}/alt-text.json, then run ./crop_presets.py --sync to rename the files.`);
+  status(`Saved. Move it to output/${manifest.slug}/alt-text.json, then run ./crop_presets.py --sync to rename the files. Download .zip gives the renamed files directly.`);
 };
 
 // ---- direct save (File System Access API) ------------------------------------
@@ -645,73 +682,142 @@ function readmeText(m) {
   return lines.join("\n");
 }
 
+$("fmt").onchange = () => { ensureStubs(); render(); };
+
+// Writes the folder for the current photo through `w`:
+//   { read(name) -> Blob|null, write(name, data), remove(name), all: copy unchanged files too }
+async function exportAll(w) {
+  const m = manifest, iw = img.naturalWidth, ih = img.naturalHeight;
+  const done = { rendered: 0, renamed: 0, removed: 0 };
+  if (draft) await w.write(m.original, srcFile);               // the photo's own bytes, untouched
+  else if (w.all) { const o = await w.read(m.original); if (o) await w.write(m.original, o); }
+  const exts = Object.values(m.variations || {}).map(v => extOf(v.file));
+  const defaultExt = draft ? draftExt() : exts[0] || ".jpg";
+  m.variations ||= {};
+  const names = new Set([...Object.keys(m.variations), ...Object.keys(config.presets).filter(n => config.presets[n].enabled !== false)]);
+  for (const name of names) {
+    const p = config.presets[name]; let v = m.variations[name];
+    const crop = p ? getCrop(name, p) : null;
+    const mustRender = p && p.enabled !== false && !crop.pinned;
+    if (draft && !mustRender) { delete m.variations[name]; continue; }   // preset switched off before saving
+    if (!v && !mustRender) continue;
+    const ext = v && v.file ? extOf(v.file) : defaultExt, oldFile = !draft && v && v.file;
+    const alt = ((v && v.alt_text) || "").trim();
+    const newFile = variationFilename(m.slug, name, mustRender ? p : v, alt, ext);
+    if (mustRender) {
+      const l = Math.round(crop.x), t = Math.round(crop.y);
+      const box = [l, t, Math.min(iw, l + Math.max(1, Math.round(crop.w))), Math.min(ih, t + Math.max(1, Math.round(crop.h)))];
+      await w.write(newFile, await renderCrop(box, p, ext));
+      v = m.variations[name] = { ...(v || {}), label: p.label || name, file: newFile, width: p.width, height: p.height, crop_box: box,
+        framing: { eye_y: p.eye_y, target_x: p.target_x, head_to_frame: p.head_to_frame }, safe_zone: p.safe_zone || "none",
+        achieved: crop.achieved && Object.fromEntries(Object.entries(crop.achieved).map(([k, x]) => [k, Math.round(x * 1e4) / 1e4])),
+        warnings: crop.warnings, alt_text: alt, rendered_by: "dashboard" };
+      done.rendered++;
+    } else if (newFile !== oldFile || w.all) {       // same pixels: copy the bytes, no re-encode
+      const old = await w.read(oldFile);
+      if (!old) throw new Error(`${oldFile} is missing; re-run the crop for ${name}`);
+      await w.write(newFile, old);
+      if (newFile !== oldFile) done.renamed++;
+    }
+    if (oldFile && oldFile !== newFile) { await w.remove(oldFile); done.removed++; }
+    v.file = newFile; v.alt_text = alt;
+    if (alt) delete v.previous_alt_text;
+    v.alt_status = alt ? "current" : v.previous_alt_text ? "stale" : "pending";
+  }
+  if (facesDirty || !!(head && head.group) !== !!(m.head && m.head.group)) {
+    const untouched = !facesDirty && m.head_source !== "manual";      // only the grouping changed
+    m.head = round1(head); m.head_source = !head ? "none" : head.group ? "group" : untouched ? "detected" : "manual";
+    m.faces = stamp(faces, head && head.group ? faces : faces.length ? [faces[selFace] || faces[0]] : []);
+    m.faces_found = faces.length; facesDirty = false;
+  }
+  m.presets_version ??= config.version;
+  await w.write("alt-text.json", JSON.stringify(m, null, 2) + "\n");
+  await w.write("README.md", readmeText(m));
+  return done;
+}
+const summary = d => `${d.rendered} crop(s) exported, ${d.renamed} renamed, ${d.removed} old file(s) deleted.`;
+
 $("saveSync").onclick = async () => {
-  const dir = current.dir, m = manifest, iw = img.naturalWidth, ih = img.naturalHeight;
-  const done = { rendered: [], renamed: [], removed: [] };
   $("saveSync").disabled = true;
+  let started = false;
   try {
+    let dir = current && current.dir, root = rootDir;
+    if (draft) {                                     // first save of a photo opened here: choose the output folder
+      root = await showDirectoryPicker({ mode: "readwrite" });
+      dir = await root.getDirectoryHandle(manifest.slug, { create: true });
+      const existing = await dir.getFileHandle("alt-text.json").then(h => h.getFile(), () => null);
+      if (existing) throw new Error(`${root.name}/${manifest.slug}/ already holds a processed photo. Use Open output folder to edit it, or rename this photo`);
+    }
     if ((await dir.requestPermission?.({ mode: "readwrite" })) === "denied") throw new Error("write permission was refused");
-    const exts = Object.values(m.variations || {}).map(v => v.file.slice(v.file.lastIndexOf(".")));
-    const origExt = m.original.slice(m.original.lastIndexOf("."));
-    const defaultExt = exts[0] || (MIME[origExt] ? origExt.replace(".jpeg", ".jpg") : ".jpg");
-    m.variations ||= {};
-    const names = new Set([...Object.keys(m.variations), ...Object.keys(config.presets).filter(n => config.presets[n].enabled !== false)]);
-    for (const name of names) {
-      const p = config.presets[name]; let v = m.variations[name];
-      const crop = p ? getCrop(name, p) : null;
-      const mustRender = p && p.enabled !== false && !crop.pinned;
-      if (!v && !mustRender) continue;
-      const ext = v ? v.file.slice(v.file.lastIndexOf(".")) : defaultExt, oldFile = v && v.file;
-      const alt = ((v && v.alt_text) || "").trim();
-      const newFile = variationFilename(m.slug, name, mustRender ? p : v, alt, ext);
-      if (mustRender) {
-        const l = Math.round(crop.x), t = Math.round(crop.y);
-        const box = [l, t, Math.min(iw, l + Math.max(1, Math.round(crop.w))), Math.min(ih, t + Math.max(1, Math.round(crop.h)))];
-        await writeFile(dir, newFile, await renderCrop(box, p, ext));
-        v = m.variations[name] = { ...(v || {}), label: p.label || name, file: newFile, width: p.width, height: p.height, crop_box: box,
-          framing: { eye_y: p.eye_y, target_x: p.target_x, head_to_frame: p.head_to_frame }, safe_zone: p.safe_zone || "none",
-          achieved: crop.achieved && Object.fromEntries(Object.entries(crop.achieved).map(([k, x]) => [k, Math.round(x * 1e4) / 1e4])),
-          warnings: crop.warnings, alt_text: alt, rendered_by: "dashboard" };
-        done.rendered.push(newFile);
-      } else if (newFile !== oldFile) {            // same pixels, new name: copy the bytes, no re-encode
-        const old = await current.get(oldFile);
-        if (!old) throw new Error(`${oldFile} is missing; re-run the CLI for ${name}`);
-        await writeFile(dir, newFile, old);
-        done.renamed.push(`${oldFile} -> ${newFile}`);
-      }
-      if (oldFile && oldFile !== newFile) { await dir.removeEntry(oldFile).catch(() => {}); done.removed.push(oldFile); }
-      v.file = newFile; v.alt_text = alt;
-      if (alt) delete v.previous_alt_text;
-      v.alt_status = alt ? "current" : v.previous_alt_text ? "stale" : "pending";
-    }
-    if (facesDirty || groupMode !== !!(m.head && m.head.group)) {
-      m.head = round1(head); m.head_source = !head ? "none" : head.group ? "group" : "manual";
-      const members = head && head.group ? faces : faces.length ? [faces[selFace] || faces[0]] : [];
-      m.faces = faces.map((f, i) => ({ ...round1(f), index: i + 1, selected: members.includes(f) }));
-      m.faces_found = faces.length; facesDirty = false;
-    }
-    await writeFile(dir, "alt-text.json", JSON.stringify(m, null, 2) + "\n");
-    await writeFile(dir, "README.md", readmeText(m));
+    const read = async n => { try { return await (await dir.getFileHandle(n)).getFile(); } catch { return null; } };
+    started = true;
+    const d = await exportAll({ read, write: (n, data) => writeFile(dir, n, data), remove: n => dir.removeEntry(n).catch(() => {}), all: false });
     let indexNote = " Run ./crop_presets.py --sync to refresh output/index.json.";
-    if (rootDir) {
-      let index = { images: {} };
-      try { index = JSON.parse(await (await (await rootDir.getFileHandle("index.json")).getFile()).text()); } catch { /* rebuilt below */ }
+    if (root) {
+      const m = manifest; let index = { images: {} };
+      try { index = JSON.parse(await (await (await root.getFileHandle("index.json")).getFile()).text()); } catch { /* rebuilt below */ }
       (index.images ||= {})[dir.name] = { folder: dir.name, source_file: m.source_file, original: m.original, presets_version: m.presets_version,
         variations: Object.fromEntries(Object.entries(m.variations).map(([n, v]) => [n, v.file])),
         alt_pending: Object.entries(m.variations).filter(([, v]) => v.alt_status !== "current").map(([n]) => n).sort() };
-      await writeFile(rootDir, "index.json", JSON.stringify(index, null, 2) + "\n");
+      await writeFile(root, "index.json", JSON.stringify(index, null, 2) + "\n");
       indexNote = "";
     }
-    repin(); buildCards(); render();
-    status(`Saved to ${dir.name}/: ${done.rendered.length} crop(s) re-exported, ${done.renamed.length} renamed, ${done.removed.length} old file(s) deleted.` + indexNote);
+    draft = false; srcFile = null; rootDir = root; current = { dir, get: read }; folders = { [dir.name]: current };
+    refreshHead(); repin(); buildCards();
+    status(`Saved to ${root ? root.name + "/" : ""}${dir.name}/: ${summary(d)}` + indexNote);
   } catch (err) {
-    status(`Save failed: ${err.message}. Some files may already have been written; reopen the folder to see its state, or use Download alt-text.json.`, true);
+    if (err.name !== "AbortError") status(`Save failed: ${err.message}.` + (started ? " Some files may already have been written." : " Nothing was written.") + " Download .zip always works.", true);
   }
   render();
-  return done;
+};
+
+// ---- .zip export (every browser) ---------------------------------------------
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+function crc32(bytes) { let c = ~0; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); return ~c >>> 0; }
+// Stored (uncompressed) zip: the images are already compressed.
+function makeZip(files) {
+  const enc = new TextEncoder(), parts = [], central = [], now = new Date();
+  const time = now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1;
+  const date = (now.getFullYear() - 1980) << 9 | (now.getMonth() + 1) << 5 | now.getDate();
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    const local = new DataView(new ArrayBuffer(30)), cd = new DataView(new ArrayBuffer(46));
+    local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true);
+    local.setUint16(10, time, true); local.setUint16(12, date, true); local.setUint32(14, crc, true);
+    local.setUint32(18, size, true); local.setUint32(22, size, true); local.setUint16(26, name.length, true);
+    cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true); cd.setUint16(8, 0x0800, true);
+    cd.setUint16(12, time, true); cd.setUint16(14, date, true); cd.setUint32(16, crc, true);
+    cd.setUint32(20, size, true); cd.setUint32(24, size, true); cd.setUint16(28, name.length, true); cd.setUint32(42, offset, true);
+    parts.push(local.buffer, name, f.data); central.push(cd.buffer, name);
+    offset += 30 + name.length + size;
+  }
+  const cdSize = central.reduce((n, b) => n + b.byteLength, 0), end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end.buffer], { type: "application/zip" });
+}
+
+$("zipAll").onclick = async () => {
+  $("zipAll").disabled = true;
+  try {
+    const slug = manifest.slug, held = new Map(), wasDraft = draft;
+    const disk = current ? current.get : async () => null;
+    const d = await exportAll({ all: true, remove: () => {}, read: async n => held.get(n) || disk(n),
+      write: (n, data) => { held.set(n, data instanceof Blob ? data : new Blob([data])); } });
+    const files = [];
+    for (const [n, blob] of held) files.push({ name: `${slug}/${n}`, data: new Uint8Array(await blob.arrayBuffer()) });
+    download(URL.createObjectURL(makeZip(files)), `${slug}.zip`);
+    // Nothing on disk changed, so later reads must still find the files under their new names.
+    if (current) { const get = current.get; current = { ...current, get: async n => held.get(n) || get(n) }; }
+    status(`${slug}.zip downloaded: ${files.length} files, ${summary(d).replace(/, \d+ old file\(s\) deleted\./, ".")}` +
+      (wasDraft ? " Unzip it into your output folder." : " Unzip it over the old folder; delete any leftover pending-alt files."));
+  } catch (err) { status(`Could not build the .zip: ${err.message}`, true); }
+  render();
 };
 
 buildCards(); render();
+</script>buildCards(); render();
 </script>
 </body>
 </html>

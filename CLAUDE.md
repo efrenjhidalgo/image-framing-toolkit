@@ -9,7 +9,10 @@ size are consistent across a site.
 |---|---|
 | `presets.json` | Shared config: one entry per component. Read by the CLI and the dashboard. |
 | `crop_presets.py` | CLI. Finds the head, crops every enabled preset, writes `output/<slug>/`. |
-| `framing-dashboard.html` | Single-file browser tool: preview crops, tune presets, review CLI output, enter alt text. No build step. |
+| `framing-dashboard.html` | The browser app: open a photo, detect faces, preview and adjust crops, write alt text, save a folder or a .zip. Also reviews CLI output. No build step. |
+| `face-detect.js` | Browser face detection (`window.YuNet.detect`). Runs the same model as the CLI through ONNX Runtime Web. |
+| `vendor/ort/` | ONNX Runtime Web 1.31.1, WebAssembly build, unmodified (MIT). About 15 MB. |
+| `index.html` | Redirect to the dashboard, so the GitHub Pages root URL works. `.nojekyll` makes Pages serve files as they are. |
 | `models/yunet_n_640_640.onnx` | YuNet face detector weights, from the YuNet authors' repo (ShiqiYu/libfacedetection.train). Required for detection. |
 | `requirements.txt` | Locked dependency ranges. |
 | `.claude/skills/alt-text-sync/SKILL.md` | Skill that writes per-variation alt text and syncs file names and markup. |
@@ -103,23 +106,42 @@ output/
 
 ## Rules for changes
 
-- **The CLI is the authority on crop boxes.** The dashboard's "Open output
-  folder" loads `crop_box` from `alt-text.json` and draws exactly that (green
-  "CLI crop_box" badge). The dashboard's own `computeCrop` / `checkSafeZone`
-  are a preview used only when there is no CLI result, or after the head or a
-  preset's framing has been changed in the browser (amber badge). They still
-  mirror `compute_crop` / `check_safe_zone` / `group_head` and the constants
-  block in `crop_presets.py`: change both in the same edit. They agree to
-  within 1px.
-- **"Save & Sync Directly to Folder" makes the dashboard a second writer.** It
-  needs Chrome or Edge and an `http://localhost` page (File System Access
-  API). It writes `alt-text.json` and `README.md`, updates `index.json` when
+- **There are two full implementations: the CLI and the browser app.** Both
+  detect, frame, name and write the same folder layout. Everything below is
+  duplicated and must be changed in both places in the same edit:
+  - framing: `compute_crop` / `check_safe_zone` / `group_head` and the
+    constants block (Python) against `computeCrop` / `checkSafeZone` /
+    `groupHead` (dashboard). They agree to within 1px.
+  - detection: `detect_faces` (Python) against `face-detect.js`, including
+    `SCORE_THRESHOLD`, the 0.3 NMS threshold and `CROWN_FROM_EYES`.
+  - names: `slugify` / `variation_filename` against `slugify` /
+    `variationFilename`.
+  - summaries: `write_readme` against `readmeText`.
+- **Detection differs slightly between the two.** The browser pads the photo
+  to the model's fixed 640x640 input and resamples with a canvas; the CLI lets
+  OpenCV reshape the network and resamples with `INTER_AREA`. On clear faces
+  the heads agree within about 1% of head height. Faces scoring near the 0.7
+  threshold can be found by one and not the other. The CLI also retries at
+  1280px when 640px finds nothing; the browser tries 640px then 320px only.
+- **Draft mode.** A photo opened with "Open image" becomes a draft: an
+  in-memory manifest with a variation record per enabled preset. Nothing is on
+  disk until "Save & Sync Directly to Folder" (Chrome/Edge: pick the output
+  root, the app creates `<slug>/` in it) or "Download .zip" (every browser).
+  Draft crops are encoded by the browser canvas and marked
+  `"rendered_by": "dashboard"`.
+- When an output folder is opened, crops are drawn from the stored `crop_box`
+  (green badge) until the head or that preset's framing is changed in the
+  browser (amber badge: "changed since the last save").
+- **"Save & Sync Directly to Folder"** needs Chrome or Edge and a secure page
+  (`https://` or `http://localhost`), because it uses the File System Access
+  API. It writes `alt-text.json` and `README.md`, updates `index.json` when
   `output/` itself was opened, renames files whose alt text changed by copying
   their bytes, and re-exports through a canvas only the crops shown with the
   amber badge. Those are marked `"rendered_by": "dashboard"` and are encoded
   by the browser, not Pillow. `readmeText` in the dashboard mirrors
-  `write_readme`. Elsewhere (Safari, Firefox, `file://`) only "Download
-  alt-text.json" works, followed by `--sync`.
+  `write_readme`. Elsewhere (Safari, Firefox) use "Download .zip", which
+  contains the whole updated folder. The zip writer is a small stored-only
+  implementation in the dashboard; there is no zip library.
 - Slider changes made in the dashboard are saved into the crops and the
   manifest but not into `presets.json`. Use "Export presets.json" as well, or
   the next CLI run will crop with the old values and mark the alt text stale.
@@ -134,7 +156,16 @@ output/
 - `alt-text.json` is written by the CLI and edited by people, the skill and
   the dashboard. The CLI owns every field except `alt_text` and `subject`.
 - `README.md` and `index.json` are generated. Do not edit them.
-- Keep the dashboard a single self-contained file with no external requests.
+- The app makes no requests to other hosts. The runtime and model are vendored
+  in the repository; do not replace them with CDN links. Photos never leave
+  the browser.
+- The app must be served over HTTP(S). From `file://` the model cannot be
+  fetched, so detection is unavailable and heads have to be marked by hand.
+
+## Hosting
+
+The app is static. GitHub Pages serves it from the root of `main`; the entry
+point is `index.html`. Every push to `main` redeploys it.
 
 ## Verifying a change
 
@@ -147,6 +178,9 @@ There is no test suite. After touching the maths or the layout:
 3. Write an `alt_text`, run `--sync`, and confirm the file was renamed and
    `index.json` no longer lists it under `alt_pending`.
 4. Variation files must come out at exactly the preset's `width` x `height`.
+5. Open the same photo with "Open image" in the served app. The detected
+   heads and crop boxes must match the CLI's within a pixel or two, and
+   "Download .zip" must produce a folder that `--sync` accepts unchanged.
 
 ## Known limits
 
@@ -163,6 +197,9 @@ There is no test suite. After touching the maths or the layout:
 - The crop never extends past the source. When the source is too tight the
   targets are missed and a warning says by how much. `hero` in particular
   needs a wide shot with the subject well off-centre.
-- Without the File System Access API the dashboard cannot write to disk:
-  "Download alt-text.json" saves the file, which has to be moved into
-  `output/<slug>/` before `--sync`.
+- Without the File System Access API the app cannot write to disk; it offers
+  a .zip instead.
+- Browser crops are resampled and encoded by the canvas, not Pillow. Quality
+  and file size differ from the CLI's, and browsers that cannot encode WebP
+  (older Safari) fail that export with a message.
+- The first detection downloads about 15 MB of WebAssembly.

@@ -7,19 +7,47 @@ You give it a photo. It finds the face, then writes one crop per component
 (hero banner, grid card, avatar and so on), each framed to the rules in
 `presets.json`.
 
+There are two ways to use it:
+
+- **In the browser.** Open the app, drop in a photo, adjust, save. Nothing to
+  install, and the photo never leaves your computer.
+- **From the command line.** For batches and scripts.
+
+Both produce the same folder of files.
+
+## Use it in the browser
+
+Open the app (see [Hosting](#hosting) for the link), then:
+
+1. **Open image**, or drop a photo on the page. Faces are found automatically.
+2. Check the five previews. Each lists any framing target it could not meet.
+3. Fix the framing if needed: drag from the crown of the head to the chin to
+   re-mark it, click on the eyes to set the eye line, click another person's
+   eyes to choose them, or turn on **Group Mode** to frame everyone.
+4. Type alt text under each crop. The file name updates as you type.
+5. Save:
+   - **Chrome or Edge:** *Save & Sync Directly to Folder*. Pick a folder once;
+     the app creates a subfolder for the photo inside it.
+   - **Safari or Firefox:** *Download .zip*.
+
+The first photo takes a few seconds longer while the face detector (about
+15 MB) loads.
+
 ## What is in here
 
 | File | What it does |
 |---|---|
 | `crop_presets.py` | Command-line tool. Detects the head, crops every preset, writes the results. |
-| `framing-dashboard.html` | Browser tool. Preview crops, adjust presets, review results, write alt text. |
+| `framing-dashboard.html` | The browser app. |
+| `face-detect.js`, `vendor/ort/` | Face detection in the browser, and the runtime it needs. |
+| `index.html` | Sends visitors to the app. |
 | `presets.json` | The component sizes and framing rules. Shared by both tools. |
 | `models/yunet_n_640_640.onnx` | Face detector weights (YuNet). Required for detection. |
 | `.claude/skills/alt-text-sync/` | Instructions for Claude Code to write alt text for each crop. |
 | `README.md` | This file. |
 | `CLAUDE.md` | Maintenance notes: design rules, known limits, how to verify a change. |
 
-## Install
+## Install the command-line tool
 
 Python 3.10 or newer.
 
@@ -103,25 +131,30 @@ so update anything that links to the old name.
 If a later run crops a photo differently, its old alt text is kept as
 `previous_alt_text`, marked stale, and the file goes back to `pending-alt`.
 
-## The dashboard
+## More in the browser app
+
+- **Open output folder** reopens a folder saved earlier, by the app or the
+  command-line tool, to change alt text or framing. A green badge means the
+  preview is exactly the saved file; amber means you have changed it since.
+- Adjust a preset's sliders, then **Export presets.json** to keep the change
+  for the command-line tool.
+- The **Format** menu chooses JPG, WebP or PNG for a new photo.
+
+## Hosting
+
+The app is a static site: any web server that serves this folder will run it.
+On GitHub Pages it lives at
+<https://efrenjhidalgo.github.io/image-framing-toolkit/> once Pages is enabled
+for the repository (Settings, Pages, deploy from the `main` branch).
+
+To run it on your own computer:
 
 ```bash
 python3 -m http.server 8000
 ```
 
-Then open <http://localhost:8000/framing-dashboard.html>.
-
-- **Open image** to try a photo: drag from the crown of the head to the chin,
-  click on the eyes, and see every preset update.
-- **Open output folder** to review what the command-line tool produced. Crops
-  with a green badge are exactly what the tool wrote.
-- **Group Mode** frames several marked heads together.
-- Adjust a preset's sliders, then **Export presets.json** to keep the change.
-- Type alt text under any crop.
-
-In Chrome or Edge, **Save & Sync Directly to Folder** writes alt text and
-renames files in place. In Safari and Firefox, use **Download alt-text.json**,
-move the file into `output/<photo>/`, and run `./crop_presets.py --sync`.
+Then open <http://localhost:8000/>. Opening the HTML file directly from disk
+does not work for face detection; it has to be served.
 
 ## Presets
 
@@ -140,6 +173,9 @@ Each entry in `presets.json` describes one component:
 
 - Face detection finds faces, not bodies, and misses small or turned-away
   faces in crowded rooms. Check `--debug` output on group shots.
+- The browser app and the command-line tool can disagree on faint faces, and
+  their image files are encoded differently, so the same photo does not give
+  byte-identical crops from both.
 - The top of the head is estimated from the eyes and chin. Hats and tall hair
   sit above the estimate; use `--head` to set it by hand.
 - The crop never extends beyond the photo. When there is not enough room, the
@@ -157,6 +193,10 @@ The toolkit's own code is released under the MIT License; see `LICENSE`.
 and is distributed under the BSD 3-Clause License; see
 `models/LICENSE-yunet.txt`.
 
+`vendor/ort/` is ONNX Runtime Web by Microsoft, under the MIT License; see
+`vendor/ort/LICENSE`.
+
 ## Credits
 
-Face detection uses YuNet, by Shiqi Yu and contributors, through OpenCV.
+Face detection uses YuNet, by Shiqi Yu and contributors, through OpenCV on the
+command line and ONNX Runtime Web in the browser.
