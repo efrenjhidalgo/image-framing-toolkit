@@ -19,14 +19,14 @@ Both produce the same folder of files.
 
 Open the app (see [Hosting](#hosting) for the link), then:
 
-1. **Open image**, or drop a photo on the page. Faces are found automatically.
+1. **Open photo**, or drop a photo on the page. Faces are found automatically.
 2. Check the five previews. Each lists any framing target it could not meet.
 3. Fix the framing if needed: drag from the crown of the head to the chin to
    re-mark it, click on the eyes to set the eye line, click another person's
    eyes to choose them, or turn on **Group Mode** to frame everyone.
 4. Type alt text under each crop. The file name updates as you type.
 5. Save:
-   - **Chrome or Edge:** *Save & Sync Directly to Folder*. Pick a folder once;
+   - **Chrome or Edge:** *Save to folder*. Pick a folder once;
      the app creates a subfolder for the photo inside it.
    - **Safari or Firefox:** *Download .zip*.
 
@@ -133,10 +133,10 @@ If a later run crops a photo differently, its old alt text is kept as
 
 ## More in the browser app
 
-- **Open output folder** reopens a folder saved earlier, by the app or the
+- **Advanced → Open saved folder** reopens a folder saved earlier, by the app or the
   command-line tool, to change alt text or framing. A green badge means the
   preview is exactly the saved file; amber means you have changed it since.
-- Adjust a preset's sliders, then **Export presets.json** to keep the change
+- Adjust a preset's sliders, then **Advanced → Export presets.json** to keep the change
   for the command-line tool.
 - The **Format** menu chooses JPG, WebP or PNG for a new photo.
 

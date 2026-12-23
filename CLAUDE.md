@@ -123,16 +123,16 @@ output/
   the heads agree within about 1% of head height. Faces scoring near the 0.7
   threshold can be found by one and not the other. The CLI also retries at
   1280px when 640px finds nothing; the browser tries 640px then 320px only.
-- **Draft mode.** A photo opened with "Open image" becomes a draft: an
+- **Draft mode.** A photo opened with "Open photo" becomes a draft: an
   in-memory manifest with a variation record per enabled preset. Nothing is on
-  disk until "Save & Sync Directly to Folder" (Chrome/Edge: pick the output
+  disk until "Save to folder" (Chrome/Edge: pick the output
   root, the app creates `<slug>/` in it) or "Download .zip" (every browser).
   Draft crops are encoded by the browser canvas and marked
   `"rendered_by": "dashboard"`.
 - When an output folder is opened, crops are drawn from the stored `crop_box`
   (green badge) until the head or that preset's framing is changed in the
   browser (amber badge: "changed since the last save").
-- **"Save & Sync Directly to Folder"** needs Chrome or Edge and a secure page
+- **"Save to folder"** needs Chrome or Edge and a secure page
   (`https://` or `http://localhost`), because it uses the File System Access
   API. It writes `alt-text.json` and `README.md`, updates `index.json` when
   `output/` itself was opened, renames files whose alt text changed by copying
@@ -148,6 +148,14 @@ output/
 - `slugify` / `variation_filename` (Python) and `slugify` /
   `variationFilename` (dashboard) must also match, or the dashboard's file-name
   preview lies.
+- **Toolbar.** Only Open photo, the format menu, one save button and Advanced
+  are in the toolbar. The save button is "Save to folder" where the File
+  System Access API exists and "Download .zip" elsewhere; the other one is
+  moved into the Advanced drawer at start-up. Open saved folder, presets
+  load/export, alt-text.json download and Copy CLI command live in Advanced.
+  New secondary controls go there, not in the toolbar.
+- The page starts in an empty state (`body.empty`): a dropzone and the
+  detector's load indicator. The runtime starts loading on page load.
 - The `DEFAULTS` object in the dashboard is a copy of `presets.json`. Update it
   when the defaults change.
 - Adding a `safe_zone` value means: the `SAFE_ZONES` list in both files, the
@@ -173,12 +181,12 @@ There is no test suite. After touching the maths or the layout:
 
 1. Run the CLI on a photo, then again with `--dry-run`; the boxes printed must
    match `crop_box` in the manifest.
-2. Serve the folder, use "Open output folder" in the dashboard, and confirm
+2. Serve the folder, use "Open saved folder" (under Advanced) in the dashboard, and confirm
    every card shows the green badge.
 3. Write an `alt_text`, run `--sync`, and confirm the file was renamed and
    `index.json` no longer lists it under `alt_pending`.
 4. Variation files must come out at exactly the preset's `width` x `height`.
-5. Open the same photo with "Open image" in the served app. The detected
+5. Open the same photo with "Open photo" in the served app. The detected
    heads and crop boxes must match the CLI's within a pixel or two, and
    "Download .zip" must produce a folder that `--sync` accepts unchanged.
 

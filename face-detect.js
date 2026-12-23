@@ -17,6 +17,7 @@
     ort.env.wasm.wasmPaths = new URL(ORT_DIR, document.baseURI).href;
     ort.env.wasm.numThreads = 1;         // threads need cross-origin isolation, which static hosts lack
     session = ort.InferenceSession.create(new URL(MODEL, document.baseURI).href, { executionProviders: ["wasm"] });
+    session.catch(() => { session = null; });        // a failed load can be retried on the next photo
     return session;
   }
 

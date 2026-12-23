@@ -44,7 +44,7 @@ Stale detection is the CLI's job: when a re-run produces a different
 renames the file back to `…__pending-alt`. Do not second-guess it by comparing
 boxes yourself.
 
-The dashboard's "Save & Sync Directly to Folder" can also write alt text and
+The dashboard's "Save to folder" can also write alt text and
 rename files. Treat whatever is in `alt-text.json` as current; do not undo
 entries marked `"rendered_by": "dashboard"`.
 
