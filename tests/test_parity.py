@@ -25,7 +25,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 ROOT = Path(__file__).resolve().parent.parent
 CLI = ROOT / "crop_presets.py"
@@ -49,7 +49,11 @@ CASES = {
     "single": dict(image="astronaut", group=False),
     "two-people": dict(image="pair", group=False),
     "two-people-group": dict(image="pair", group=True),
+    "single-upscaled": dict(image="astronaut", group=False, upscale=True),
 }
+# With "Upscale 2x" both sides run the same model, then resize and encode with different code
+# (Pillow against the browser canvas). Mean difference allowed between their crops, in levels of 255.
+UPSCALED_PIXEL_TOL = 3.0
 
 
 # ---- inputs -------------------------------------------------------------------
@@ -77,8 +81,8 @@ def read_folder(folder):
     return {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()}
 
 
-def cli_outputs(image, out, group):
-    run_cli(image, "-o", out, "--format", "jpg", *(["--group"] if group else []))
+def cli_outputs(image, out, group, upscale=False):
+    run_cli(image, "-o", out, "--format", "jpg", *(["--group"] if group else []), *(["--upscale"] if upscale else []))
     folder = out / image.stem
     first = read_folder(folder)
     manifest = json.loads(first["alt-text.json"])
@@ -127,7 +131,7 @@ def export_zip(page):
         return {name.split("/", 1)[1]: z.read(name) for name in z.namelist()}
 
 
-def browser_outputs(browser, server, image, group, cli_manifest):
+def browser_outputs(browser, server, image, group, cli_manifest, upscale=False):
     page = browser.new_page(accept_downloads=True)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -139,6 +143,8 @@ def browser_outputs(browser, server, image, group, cli_manifest):
     page.select_option("#fmt", "jpg")
     if group:
         page.check("#group")
+    if upscale:
+        page.check("#upscale")
     first = export_zip(page)
     for name, text in ALT_TEXT.items():
         page.fill(f'.card[data-name="{name}"] textarea', text)
@@ -161,9 +167,11 @@ def results(tmp_path_factory, browser, server):
     images = build_images(tmp)
     out = {}
     for case, spec in CASES.items():
-        cli_first, cli_renamed = cli_outputs(images[spec["image"]], tmp / f"out-{case}", spec["group"])
-        web = browser_outputs(browser, server, images[spec["image"]], spec["group"], json.loads(cli_first["alt-text.json"]))
-        out[case] = dict(cli=cli_first, cli_renamed=cli_renamed, web=web[0], web_renamed=web[1], web_same_heads=web[2],
+        upscale = spec.get("upscale", False)
+        cli_first, cli_renamed = cli_outputs(images[spec["image"]], tmp / f"out-{case}", spec["group"], upscale)
+        web = browser_outputs(browser, server, images[spec["image"]], spec["group"], json.loads(cli_first["alt-text.json"]), upscale)
+        out[case] = dict(scale=2 if upscale else 1,
+                         cli=cli_first, cli_renamed=cli_renamed, web=web[0], web_renamed=web[1], web_same_heads=web[2],
                          source=images[spec["image"]].read_bytes())
     return out
 
@@ -245,8 +253,8 @@ def test_manifest_structure_and_values_identical(case, stage):
     assert list(a["variations"]) == list(b["variations"])
     for name, va in a["variations"].items():
         vb = b["variations"][name]
-        for k in ("label", "file", "width", "height", "framing", "safe_zone", "alt_text", "alt_status"):
-            assert va[k] == vb[k], f"{name}.{k}: CLI {va[k]!r} vs browser {vb[k]!r}"
+        for k in ("label", "file", "width", "height", "framing", "safe_zone", "alt_text", "alt_status", "scale", "upscaler"):
+            assert va.get(k) == vb.get(k), f"{name}.{k}: CLI {va.get(k)!r} vs browser {vb.get(k)!r}"
         for k, x in va["achieved"].items():
             assert abs(x - vb["achieved"][k]) <= ACHIEVED_TOL, f"{name}.achieved.{k}: CLI {x} vs browser {vb['achieved'][k]}"
         assert [no_numbers(w) for w in va["warnings"]] == [no_numbers(w) for w in vb["warnings"]], \
@@ -268,12 +276,28 @@ def test_readme_identical_apart_from_measured_numbers(case, stage):
 
 
 def test_files_are_what_the_manifest_says(case):
+    presets = json.loads((ROOT / "presets.json").read_text())["presets"]
     for side in ("cli_renamed", "web_renamed"):
         folder, m = case[side], manifest(case[side])
         assert folder[m["original"]] == case["source"], f"{side}: the original was not copied byte for byte"
         for name, v in m["variations"].items():
             with Image.open(io.BytesIO(folder[v["file"]])) as im:
                 assert im.size == (v["width"], v["height"]) and im.format == "JPEG", f"{side}: {v['file']} is {im.format} {im.size}"
+                want = (presets[name]["width"] * case["scale"], presets[name]["height"] * case["scale"])
+                assert im.size == want, f"{side}: {name} is {im.size}, expected {want}"
+            assert v.get("scale", 1) == case["scale"], f"{side}: {name} records scale {v.get('scale')}"
+
+
+def test_upscaled_crops_look_the_same(case):
+    if case["scale"] == 1:
+        pytest.skip("not an upscaled case")
+    a, b = case["cli"], case["web"]
+    for name, v in manifest(a)["variations"].items():
+        assert v.get("upscaler") == "fsrcnn-x2", f"{name}: the model should have run on this small photo"
+        with Image.open(io.BytesIO(a[v["file"]])) as x, Image.open(io.BytesIO(b[manifest(b)["variations"][name]["file"]])) as y:
+            diff = ImageChops.difference(x.convert("RGB"), y.convert("RGB"))
+            mean = sum(ImageStat.Stat(diff).mean) / 3
+        assert mean <= UPSCALED_PIXEL_TOL, f"{name}: CLI and browser crops differ by {mean:.2f} levels on average"
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@ The first photo takes a few seconds longer while the face detector (about
 | `crop_presets.py` | Command-line tool. Detects the head, crops every preset, writes the results. |
 | `framing-dashboard.html` | The browser app. |
 | `face-detect.js`, `vendor/ort/` | Face detection in the browser, and the runtime it needs. |
+| `upscale.js`, `vendor/fsrcnn/` | Optional 2x upscaling, and the small model it uses. |
 | `index.html` | Sends visitors to the app. |
 | `presets.json` | The component sizes and framing rules. Shared by both tools. |
 | `models/yunet_n_640_640.onnx` | Face detector weights (YuNet). Required for detection. |
@@ -89,6 +90,7 @@ targets, and says why.
 ```bash
 ./crop_presets.py photo.jpg -p hero -p card      # only these presets
 ./crop_presets.py photo.jpg --format webp        # jpg, png or webp
+./crop_presets.py photo.jpg --upscale            # every crop at twice the size (see below)
 ./crop_presets.py photo.jpg --dry-run            # show the boxes, write nothing
 ./crop_presets.py photo.jpg --debug              # also save debug.jpg with faces and boxes drawn
 ./crop_presets.py team.jpg --face 2              # several faces: use the 2nd from the left
@@ -142,6 +144,28 @@ If a later run crops a photo differently, its old alt text is kept as
   for the command-line tool.
 - The **Format** menu chooses JPG, WebP or PNG for a new photo.
 
+## Upscale 2x
+
+Tick **Upscale 2x** in the app's toolbar, or pass `--upscale` on the command
+line, and every crop is written at twice its preset size: `hero` becomes
+3840x1600, and the file name says so. It is off by default.
+
+- When the photo already has enough pixels for the doubled size, the crop is
+  simply resized from it. That is the best case: real detail, no model.
+- When it does not, the crop is first enlarged by FSRCNN, a small
+  super-resolution network (35 KB, in `vendor/fsrcnn/`), then resized to the
+  exact size. Entries made this way carry `"upscaler": "fsrcnn-x2"` in
+  `alt-text.json`.
+- The model sharpens edges a little better than ordinary resizing. It does not
+  invent detail, so a small or blurry photo is still soft at 2x. It also
+  cannot change a face, which the larger "AI upscalers" can.
+- Both tools run the same model file and give the same pixels from it, to
+  within one brightness level. The files still differ slightly, because the
+  final resize and encoding are done by Pillow in one and the browser in the
+  other.
+- In the browser, five 2x crops take a few seconds. Everything still runs on
+  your machine.
+
 ## Hosting
 
 The app is a static site: any web server that serves this folder will run it.
@@ -183,7 +207,6 @@ Each entry in `presets.json` describes one component:
   sit above the estimate; use `--head` to set it by hand.
 - The crop never extends beyond the photo. When there is not enough room, the
   targets are missed and a warning says by how much.
-- There is no automated test suite.
 - `output/` is ignored by git, so generated crops and source photos are not
   committed.
 
@@ -200,8 +223,9 @@ python3 tests/test_parity.py       # or: pytest tests/
 ```
 
 It starts its own local server, opens the app in headless Chromium, and
-compares the two output folders for a single portrait and a two-person photo
-(framed alone and with Group Mode). It checks that:
+compares the two output folders for a single portrait, the same portrait with
+Upscale 2x, and a two-person photo (framed alone and with Group Mode). It
+checks that:
 
 - both find the same faces, within 2px;
 - every crop box matches within 2px, and within 1px when both are given the
@@ -209,9 +233,11 @@ compares the two output folders for a single portrait and a two-person photo
 - file names are identical, before and after alt text is written;
 - `alt-text.json` has the same structure and values, and `README.md` matches
   line for line (measured numbers inside warnings may differ in the last
-  digit).
+  digit);
+- with Upscale 2x, every file is exactly twice the preset size and the two
+  tools' crops differ by less than 3 brightness levels on average.
 
-It takes under a minute. It does not test EXIF-rotated photos, WebP or PNG
+It takes about a minute. It does not test EXIF-rotated photos, WebP or PNG
 output, or saving straight to a folder.
 
 ## Licence
@@ -228,6 +254,11 @@ in the public domain.
 
 `vendor/ort/` is ONNX Runtime Web by Microsoft, under the MIT License; see
 `vendor/ort/LICENSE`.
+
+`vendor/fsrcnn/FSRCNN_x2.onnx` holds the FSRCNN x2 weights from
+[Saafke/FSRCNN_Tensorflow](https://github.com/Saafke/FSRCNN_Tensorflow),
+converted to ONNX without changing them, under the Apache License 2.0; see
+`vendor/fsrcnn/LICENSE` and `vendor/fsrcnn/README.txt`.
 
 ## Credits
 

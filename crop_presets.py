@@ -60,6 +60,9 @@ REQUIRED = ("width", "height", "eye_y", "target_x", "head_to_frame")
 MANIFEST = "alt-text.json"
 HERE = Path(__file__).resolve().parent
 DEFAULT_MODEL = HERE / "models" / "yunet_n_640_640.onnx"
+UPSCALE_MODEL = HERE / "vendor" / "fsrcnn" / "FSRCNN_x2.onnx"
+UPSCALER = "fsrcnn-x2"
+UPSCALE_TILE, UPSCALE_PAD = 256, 8   # keep in sync with TILE / PAD in upscale.js
 
 
 # ---- names ------------------------------------------------------------------
@@ -329,6 +332,63 @@ def save_image(img: Image.Image, path: Path, quality: int) -> None:
         img.save(path, optimize=True)
 
 
+# ---- 2x upscaling (mirror of upscale.js) ---------------------------------------
+_upscaler = None
+
+
+def _double(plane):
+    """Bilinear 2x of one plane (pixel centres, edges clamped): along x, then along y."""
+    import numpy as np
+
+    def along(a, axis):
+        a = np.moveaxis(a, axis, 0)
+        prev, nxt = np.concatenate([a[:1], a[:-1]]), np.concatenate([a[1:], a[-1:]])
+        out = np.empty((2 * a.shape[0],) + a.shape[1:], np.float32)
+        out[0::2], out[1::2] = 0.75 * a + 0.25 * prev, 0.75 * a + 0.25 * nxt
+        return np.moveaxis(out, 0, axis)
+    return along(along(plane, 1), 0)
+
+
+def upscale_2x(img: Image.Image) -> Image.Image:
+    """The image at twice the size. FSRCNN sharpens luma; chroma and alpha are interpolated."""
+    global _upscaler
+    import numpy as np
+    if _upscaler is None:
+        try:
+            import onnxruntime as ort
+        except ImportError:
+            sys.exit("error: --upscale needs onnxruntime. Run: pip install -r requirements.txt")
+        if not UPSCALE_MODEL.exists():
+            sys.exit(f"error: upscaling model not found: {UPSCALE_MODEL}")
+        _upscaler = ort.InferenceSession(str(UPSCALE_MODEL), providers=["CPUExecutionProvider"])
+
+    if img.mode == "P" and "transparency" in img.info:
+        img = img.convert("RGBA")
+    alpha = np.asarray(img.getchannel("A"), np.float32) if "A" in img.getbands() else None
+    rgb = np.asarray(img.convert("RGB"), np.float32)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    cb, cr = (b - y) * 0.564 + 128, (r - y) * 0.713 + 128
+    h, w = y.shape
+    # Tiles overlap by UPSCALE_PAD, which is wider than the network's reach, so the result is
+    # the same as running the whole image at once.
+    y2 = np.empty((2 * h, 2 * w), np.float32)
+    for ty in range(0, h, UPSCALE_TILE):
+        for tx in range(0, w, UPSCALE_TILE):
+            y0, y1 = max(0, ty - UPSCALE_PAD), min(h, ty + UPSCALE_TILE + UPSCALE_PAD)
+            x0, x1 = max(0, tx - UPSCALE_PAD), min(w, tx + UPSCALE_TILE + UPSCALE_PAD)
+            out = _upscaler.run(None, {"y": (y[y0:y1, x0:x1] / 255)[None, None]})[0][0, 0] * 255
+            th, tw = min(UPSCALE_TILE, h - ty), min(UPSCALE_TILE, w - tx)
+            y2[2 * ty:2 * (ty + th), 2 * tx:2 * (tx + tw)] = \
+                out[2 * (ty - y0):2 * (ty - y0 + th), 2 * (tx - x0):2 * (tx - x0 + tw)]
+    cb2, cr2 = _double(cb), _double(cr)
+    r2, b2 = y2 + (cr2 - 128) / 0.713, y2 + (cb2 - 128) / 0.564
+    g2 = (y2 - 0.299 * r2 - 0.114 * b2) / 0.587
+    planes = [r2, g2, b2] + ([] if alpha is None else [_double(alpha)])
+    data = np.clip(np.floor(np.stack(planes, -1) + 0.5), 0, 255).astype(np.uint8)
+    return Image.fromarray(data, "RGB" if alpha is None else "RGBA")
+
+
 def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
@@ -451,10 +511,17 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
         alt, previous = (prev.get("alt_text") or "").strip(), prev.get("previous_alt_text")
         if alt and prev.get("crop_box") != box:          # re-framed: old alt text is stale
             alt, previous = "", alt
+        # --upscale: the file is twice the preset's size. The model runs only when the crop
+        # has fewer pixels than that; a large enough source is simply resized.
+        scale = 2 if args.upscale else 1
+        out_w, out_h = p["width"] * scale, p["height"] * scale
+        use_model = scale == 2 and box[2] - box[0] < out_w
         v = {
             "label": p.get("label", name),
-            "file": variation_filename(slug, name, p["width"], p["height"], alt, ext),
-            "width": p["width"], "height": p["height"],
+            "file": variation_filename(slug, name, out_w, out_h, alt, ext),
+            "width": out_w, "height": out_h,
+            **({"scale": 2} if scale == 2 else {}),
+            **({"upscaler": UPSCALER} if use_model else {}),
             "crop_box": box,
             "framing": {k: p[k] for k in ("eye_y", "target_x", "head_to_frame")},
             "safe_zone": p.get("safe_zone", "none"),
@@ -472,11 +539,13 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
             stale_file = prev.get("file")
             if stale_file and stale_file != v["file"]:
                 (folder / stale_file).unlink(missing_ok=True)
-            crop = img.crop(res["box"]).resize((p["width"], p["height"]),
-                                               Image.Resampling.LANCZOS)
+            crop = img.crop(res["box"])
+            if use_model:
+                crop = upscale_2x(crop)
+            crop = crop.resize((out_w, out_h), Image.Resampling.LANCZOS)
             save_image(crop, folder / v["file"], args.quality)
         l, t, r, b = res["box"]
-        print(f"  {name:<12} {p['width']}x{p['height']:<5} box=({l},{t})-({r},{b})  "
+        print(f"  {name:<12} {out_w}x{out_h:<5} box=({l},{t})-({r},{b})  "
               f"{v['file']}  [alt: {v['alt_status']}]")
         for w in res["warnings"]:
             warned = True
@@ -598,6 +667,9 @@ def main() -> int:
     ap.add_argument("--format", choices=("jpg", "png", "webp"),
                     help="output format (default: same as source)")
     ap.add_argument("--quality", type=int, default=88, help="JPEG/WebP quality (default 88)")
+    ap.add_argument("--upscale", action="store_true",
+                    help="write every crop at twice the preset's size, sharpening with the "
+                         "FSRCNN model where the source has too few pixels")
     ap.add_argument("--sync", action="store_true",
                     help="rename files to match alt_text in each alt-text.json, "
                          "rebuild README.md files and index.json")

@@ -12,6 +12,8 @@ size are consistent across a site.
 | `framing-dashboard.html` | The browser app: open a photo, detect faces, preview and adjust crops, write alt text, save a folder or a .zip. Also reviews CLI output. No build step. |
 | `face-detect.js` | Browser face detection (`window.YuNet.detect`). Runs the same model as the CLI through ONNX Runtime Web. |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1, WebAssembly build, unmodified (MIT). About 15 MB. |
+| `upscale.js` | Browser 2x upscaling (`window.Upscaler.upscale`). Mirror of `upscale_2x` in the CLI. |
+| `vendor/fsrcnn/` | `FSRCNN_x2.onnx` (35 KB, Apache-2.0), its licence, source note and `convert.py`, which rebuilds it from the original TensorFlow weights. |
 | `index.html` | Redirect to the dashboard, so the GitHub Pages root URL works. `.nojekyll` makes Pages serve files as they are. |
 | `models/yunet_n_640_640.onnx` | YuNet face detector weights, from the YuNet authors' repo (ShiqiYu/libfacedetection.train). Required for detection. |
 | `requirements.txt` | Locked dependency ranges. |
@@ -27,6 +29,7 @@ pip install -r requirements.txt
 ./crop_presets.py photo.jpg                      # all enabled presets -> output/photo/
 ./crop_presets.py photo.jpg -p hero -p card      # selected presets
 ./crop_presets.py photo.jpg --format webp        # jpg | png | webp
+./crop_presets.py photo.jpg --upscale            # every crop at twice the preset size
 ./crop_presets.py team.jpg --face 2              # several faces: frame the 2nd from the left (default: largest)
 ./crop_presets.py team.jpg --group               # frame every detected face together
 ./crop_presets.py team.jpg --group-auto          # same, ignoring faces under 60% of the tallest
@@ -55,6 +58,8 @@ output/
 - `<slug>` is the source file name, lower-cased, non-alphanumerics to `-`.
   Two sources that produce the same slug collide; the CLI refuses the second
   unless `--force`.
+- `<W>x<H>` is the file's real size: the preset's, or twice that with
+  `--upscale` / "Upscale 2x".
 - `<alt-slug>` is the first 60 characters of the slugified alt text, or
   `pending-alt` when there is none.
 - **File names follow alt text.** Editing `alt_text` and running `--sync`
@@ -120,6 +125,22 @@ output/
   - names: `slugify` / `variation_filename` against `slugify` /
     `variationFilename`.
   - summaries: `write_readme` against `readmeText`.
+  - upscaling: `upscale_2x` and `UPSCALE_TILE` / `UPSCALE_PAD` (Python) against
+    `upscale.js` (`TILE` / `PAD`), and the "does the model run" rule in
+    `process` against `renderCrop`.
+- **Upscale 2x** (`--upscale`, the toolbar toggle; off by default). The file is
+  written at twice the preset size, and the manifest records that real size in
+  `width` / `height` plus `"scale": 2`. The crop box does not change, so alt
+  text is kept. The model runs only when the crop is narrower than the doubled
+  width (`"upscaler": "fsrcnn-x2"`); otherwise the source is resized directly.
+  FSRCNN takes luma only: both sides convert to YCbCr with the same
+  coefficients, double chroma and alpha bilinearly, and round the same way, so
+  the model stage matches to within one level. The final resize to the exact
+  size is Lanczos in Pillow and canvas scaling in the browser, so files are
+  close, not identical. Tiles are 256px with 8px of overlap, which is wider
+  than the network's reach (6px): tiled and untiled results are identical. Do
+  not shrink the overlap below 6. The toggle is locked when a saved folder is
+  open; such a folder keeps the scale it was saved with.
 - **Detection is kept pixel-identical where it can be.** `face-detect.js`
   reimplements `cv2.resize(..., INTER_AREA)` (`areaResize`, including OpenCV's
   use of `1/fx` as the step on both axes) so both detectors see the same
@@ -190,7 +211,7 @@ point is `index.html`. Every push to `main` redeploys it.
 
 Run `python3 tests/test_parity.py` first. It covers framing, detection,
 naming and the summary files for a single portrait and a two-person photo,
-with and without Group Mode. It does not cover EXIF rotation, WebP/PNG
+with and without Group Mode, plus the portrait with Upscale 2x. It does not cover EXIF rotation, WebP/PNG
 output, reopening a folder, or the folder-save path, so after touching the
 maths or the layout also check by hand:
 
@@ -226,3 +247,9 @@ maths or the layout also check by hand:
   and file size differ from the CLI's, and browsers that cannot encode WebP
   (older Safari) fail that export with a message.
 - The first detection downloads about 15 MB of WebAssembly.
+- FSRCNN is a small model. It beat Lanczos by about half a decibel on the test
+  portrait; it does not restore detail that is not in the photo. Larger
+  upscalers (Real-ESRGAN "compact" size) were measured at about two minutes
+  for five crops in single-threaded WebAssembly and were not used.
+- `--upscale` needs `onnxruntime` (in `requirements.txt`); the rest of the CLI
+  runs without it.
