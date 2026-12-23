@@ -184,6 +184,33 @@ Each entry in `presets.json` describes one component:
 - `output/` is ignored by git, so generated crops and source photos are not
   committed.
 
+## Testing
+
+The command-line tool and the browser app are two separate implementations.
+The parity test runs the same photos through both and fails if they drift
+apart:
+
+```bash
+pip install -r requirements-dev.txt
+playwright install chromium        # once; downloads a headless browser
+python3 tests/test_parity.py       # or: pytest tests/
+```
+
+It starts its own local server, opens the app in headless Chromium, and
+compares the two output folders for a single portrait and a two-person photo
+(framed alone and with Group Mode). It checks that:
+
+- both find the same faces, within 2px;
+- every crop box matches within 2px, and within 1px when both are given the
+  same heads;
+- file names are identical, before and after alt text is written;
+- `alt-text.json` has the same structure and values, and `README.md` matches
+  line for line (measured numbers inside warnings may differ in the last
+  digit).
+
+It takes under a minute. It does not test EXIF-rotated photos, WebP or PNG
+output, or saving straight to a folder.
+
 ## Licence
 
 The toolkit's own code is released under the MIT License; see `LICENSE`.
@@ -192,6 +219,9 @@ The toolkit's own code is released under the MIT License; see `LICENSE`.
 [ShiqiYu/libfacedetection.train](https://github.com/ShiqiYu/libfacedetection.train)
 and is distributed under the BSD 3-Clause License; see
 `models/LICENSE-yunet.txt`.
+
+`tests/fixtures/astronaut.png` is a NASA portrait of astronaut Eileen Collins,
+in the public domain.
 
 `vendor/ort/` is ONNX Runtime Web by Microsoft, under the MIT License; see
 `vendor/ort/LICENSE`.

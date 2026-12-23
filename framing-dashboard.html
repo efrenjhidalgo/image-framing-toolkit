@@ -408,14 +408,14 @@ function loadImage(file) {
     status(`${file.name} · ${img.naturalWidth}×${img.naturalHeight}. Looking for faces…`);
     render();
     let found = null, why = "";
-    try { found = (await YuNet.detect(img)).map(f => round1(bare(f))); }
+    try { found = (await YuNet.detect(img)).map(f => ({ ...round1(bare(f)), score: f.score })); }
     catch (err) { why = window.YuNet ? err.message : "the detector did not load"; }
     if (img !== el) return;                           // another photo was opened meanwhile
     if (found && found.length) {
       faces = found;
       selFace = faces.reduce((best, f, i) => f.chin - f.top > faces[best].chin - faces[best].top ? i : best, 0);
       const group = groupMode && faces.length > 1;
-      manifest.head = group ? round1(groupHead(faces)) : faces[selFace];
+      manifest.head = group ? round1(groupHead(faces)) : bare(faces[selFace]);
       manifest.head_source = group ? "group" : "detected";
       manifest.faces = stamp(faces, group ? faces : [faces[selFace]]); manifest.faces_found = faces.length;
       refreshHead();

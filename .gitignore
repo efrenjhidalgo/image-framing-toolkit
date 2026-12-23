@@ -1,4 +1,5 @@
 __pycache__/
+.pytest_cache/
 *.pyc
 
 # Generated crops and source photos stay out of git (photos of people).

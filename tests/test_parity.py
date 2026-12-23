@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Parity test: the CLI (crop_presets.py) and the browser app (framing-dashboard.html)
+must produce the same output folder for the same photo.
+
+Each case runs the photo through the CLI, then through the app in headless Chromium
+(served from a local server, exported with "Download .zip"), and compares the two
+folders: detected heads, crop boxes, file names, alt-text.json and README.md.
+
+    pip install -r requirements-dev.txt
+    playwright install chromium          # once
+    python3 tests/test_parity.py         # or: pytest tests/
+
+Fixture: tests/fixtures/astronaut.png (NASA portrait of Eileen Collins, public domain,
+as distributed with scikit-image). The two-person photo is built from it at run time.
+"""
+import functools
+import http.server
+import io
+import json
+import re
+import subprocess
+import sys
+import threading
+import zipfile
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+CLI = ROOT / "crop_presets.py"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "astronaut.png"
+
+BOX_TOL = 2            # px: crop boxes, each implementation using its own detector
+MATHS_TOL = 1          # px: crop boxes when both are given the same heads
+HEAD_TOL = 2           # px: detected head positions
+ACHIEVED_TOL = 0.02    # achieved eye_y / target_x / head_to_frame
+SCORE_TOL = 0.05
+
+# Alt text chosen to stress slugify(): accents, punctuation, an apostrophe, and more than 60 characters.
+ALT_TEXT = {
+    "hero": "Astronaut in an orange flight suit, smiling — NASA portrait (1990s) with a model shuttle behind her",
+    "card": "Café déjà-vu: l'astronaute & the U.S. flag!",
+}
+# The only field one side writes and the other does not: it marks crops encoded by the browser.
+DASHBOARD_ONLY_KEYS = {"rendered_by"}
+
+CASES = {
+    "single": dict(image="astronaut", group=False),
+    "two-people": dict(image="pair", group=False),
+    "two-people-group": dict(image="pair", group=True),
+}
+
+
+# ---- inputs -------------------------------------------------------------------
+def build_images(tmp):
+    """The fixture, plus a wide two-person photo made from it (heads of different sizes)."""
+    src = Image.open(FIXTURE).convert("RGB")
+    pair = Image.new("RGB", (2600, 1400), (118, 122, 128))
+    pair.paste(src, (420, 520))
+    pair.paste(src.resize((768, 768), Image.LANCZOS), (1380, 330))
+    paths = {"astronaut": tmp / "astronaut.png", "pair": tmp / "pair.png"}
+    src.save(paths["astronaut"])
+    pair.save(paths["pair"])
+    return paths
+
+
+# ---- the CLI side ---------------------------------------------------------------
+def run_cli(*args):
+    done = subprocess.run([sys.executable, str(CLI), *map(str, args)], cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == 0, f"crop_presets.py {' '.join(map(str, args))} failed:\n{done.stdout}\n{done.stderr}"
+    return done.stdout
+
+
+def read_folder(folder):
+    """{file name: bytes} for one output/<slug>/ folder."""
+    return {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()}
+
+
+def cli_outputs(image, out, group):
+    run_cli(image, "-o", out, "--format", "jpg", *(["--group"] if group else []))
+    folder = out / image.stem
+    first = read_folder(folder)
+    manifest = json.loads(first["alt-text.json"])
+    for name, text in ALT_TEXT.items():
+        manifest["variations"][name]["alt_text"] = text
+    (folder / "alt-text.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    run_cli("--sync", "-o", out)
+    return first, read_folder(folder)
+
+
+# ---- the browser side -----------------------------------------------------------
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="session")
+def server():
+    handler = functools.partial(QuietHandler, directory=str(ROOT))
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/"
+    httpd.shutdown()
+
+
+@pytest.fixture(scope="session")
+def browser():
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        pytest.fail("Playwright is not installed. Run: pip install -r requirements-dev.txt && playwright install chromium")
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+def export_zip(page):
+    """Click "Download .zip" (toolbar or Advanced drawer) and return {file name: bytes}."""
+    if not page.is_visible("#zipAll"):
+        page.click("#advBtn")
+    with page.expect_download() as dl:
+        page.click("#zipAll")
+    with zipfile.ZipFile(dl.value.path()) as z:
+        assert z.testzip() is None, "the .zip is corrupt"
+        return {name.split("/", 1)[1]: z.read(name) for name in z.namelist()}
+
+
+def browser_outputs(browser, server, image, group, cli_manifest):
+    page = browser.new_page(accept_downloads=True)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(server)
+    page.set_input_files("#imgFile", str(image))
+    page.wait_for_function("/found|no face|unavailable/.test(document.getElementById('status').textContent)", timeout=120_000)
+    status = page.text_content("#status")
+    assert "unavailable" not in status, f"browser face detection did not run: {status}"
+    page.select_option("#fmt", "jpg")
+    if group:
+        page.check("#group")
+    first = export_zip(page)
+    for name, text in ALT_TEXT.items():
+        page.fill(f'.card[data-name="{name}"] textarea', text)
+    renamed = export_zip(page)
+
+    # Same heads in, same boxes out: give the app the CLI's heads and export again.
+    faces = [{k: f[k] for k in ("cx", "top", "chin", "eye")} for f in cli_manifest["faces"]]
+    chosen = next((i for i, f in enumerate(cli_manifest["faces"]) if f.get("selected")), 0)
+    page.evaluate("""([heads, chosen]) => { faces = heads; selFace = chosen; facesDirty = true; refreshHead(); render(); }""",
+                  [faces, chosen])
+    same_heads = export_zip(page)
+    page.close()
+    assert not errors, f"the page threw: {errors}"
+    return first, renamed, same_heads
+
+
+@pytest.fixture(scope="session")
+def results(tmp_path_factory, browser, server):
+    tmp = tmp_path_factory.mktemp("parity")
+    images = build_images(tmp)
+    out = {}
+    for case, spec in CASES.items():
+        cli_first, cli_renamed = cli_outputs(images[spec["image"]], tmp / f"out-{case}", spec["group"])
+        web = browser_outputs(browser, server, images[spec["image"]], spec["group"], json.loads(cli_first["alt-text.json"]))
+        out[case] = dict(cli=cli_first, cli_renamed=cli_renamed, web=web[0], web_renamed=web[1], web_same_heads=web[2],
+                         source=images[spec["image"]].read_bytes())
+    return out
+
+
+@pytest.fixture(params=list(CASES))
+def case(request, results):
+    return results[request.param]
+
+
+def manifest(folder):
+    return json.loads(folder["alt-text.json"])
+
+
+def crops(folder):
+    return {name: v["crop_box"] for name, v in manifest(folder)["variations"].items()}
+
+
+def shape(value, path=""):
+    """The structure of a JSON value: every key path with the type found there."""
+    if isinstance(value, dict):
+        found = set()
+        for k, v in value.items():
+            if k not in DASHBOARD_ONLY_KEYS:
+                found |= shape(v, f"{path}.{k}")
+        return found or {(path, "dict")}
+    if isinstance(value, list):
+        return {(f"{path}[]", "list")} | (shape(value[0], f"{path}[]") if value and isinstance(value[0], dict) else set())
+    return {(path, "number" if isinstance(value, (int, float)) and not isinstance(value, bool) else type(value).__name__)}
+
+
+def no_numbers(text):
+    return re.sub(r"\d+(\.\d+)?", "#", text)
+
+
+# ---- the assertions ---------------------------------------------------------------
+def test_same_faces_detected(case):
+    a, b = manifest(case["cli"]), manifest(case["web"])
+    assert a["faces_found"] == b["faces_found"], "the two detectors found a different number of faces"
+    for fa, fb in zip(a["faces"], b["faces"]):
+        for k in ("cx", "top", "chin", "eye"):
+            assert abs(fa[k] - fb[k]) <= HEAD_TOL, f"face {fa['index']} {k}: CLI {fa[k]} vs browser {fb[k]}"
+        assert fa["selected"] == fb["selected"], f"face {fa['index']}: a different face was chosen"
+        assert abs(fa["score"] - fb["score"]) <= SCORE_TOL
+    for k in ("cx", "top", "chin", "eye"):
+        assert abs(a["head"][k] - b["head"][k]) <= HEAD_TOL, f"head {k}: CLI {a['head'][k]} vs browser {b['head'][k]}"
+
+
+def test_crop_boxes_within_2px(case):
+    a, b = crops(case["cli"]), crops(case["web"])
+    assert list(a) == list(b), "the presets cropped differ"
+    worst = {name: max(abs(x - y) for x, y in zip(a[name], b[name])) for name in a}
+    assert all(d <= BOX_TOL for d in worst.values()), f"crop boxes differ by more than {BOX_TOL}px: {worst}\nCLI {a}\nbrowser {b}"
+
+
+def test_crop_maths_agree_on_the_same_heads(case):
+    a, b = crops(case["cli"]), crops(case["web_same_heads"])
+    worst = {name: max(abs(x - y) for x, y in zip(a[name], b[name])) for name in a}
+    assert all(d <= MATHS_TOL for d in worst.values()), f"computeCrop and compute_crop disagree: {worst}\nCLI {a}\nbrowser {b}"
+
+
+@pytest.mark.parametrize("stage", ["", "_renamed"], ids=["pending-alt", "with-alt-text"])
+def test_file_names_identical(case, stage):
+    a, b = case["cli" + stage], case["web" + stage]
+    assert sorted(a) == sorted(b), "the two folders hold different files"
+    ma, mb = manifest(a), manifest(b)
+    assert {n: v["file"] for n, v in ma["variations"].items()} == {n: v["file"] for n, v in mb["variations"].items()}
+    assert ma["original"] == mb["original"] and ma["slug"] == mb["slug"]
+    if stage:
+        for name in ALT_TEXT:
+            assert "pending-alt" not in ma["variations"][name]["file"], "the alt text did not reach the file name"
+
+
+@pytest.mark.parametrize("stage", ["", "_renamed"], ids=["pending-alt", "with-alt-text"])
+def test_manifest_structure_and_values_identical(case, stage):
+    a, b = manifest(case["cli" + stage]), manifest(case["web" + stage])
+    assert shape(a) == shape(b), f"alt-text.json differs in structure: {sorted(shape(a) ^ shape(b))}"
+    for k in ("schema", "slug", "source_file", "original", "source_size", "presets_version", "head_source", "faces_found", "subject"):
+        assert a[k] == b[k], f"{k}: CLI {a[k]!r} vs browser {b[k]!r}"
+    assert list(a["variations"]) == list(b["variations"])
+    for name, va in a["variations"].items():
+        vb = b["variations"][name]
+        for k in ("label", "file", "width", "height", "framing", "safe_zone", "alt_text", "alt_status"):
+            assert va[k] == vb[k], f"{name}.{k}: CLI {va[k]!r} vs browser {vb[k]!r}"
+        for k, x in va["achieved"].items():
+            assert abs(x - vb["achieved"][k]) <= ACHIEVED_TOL, f"{name}.achieved.{k}: CLI {x} vs browser {vb['achieved'][k]}"
+        assert [no_numbers(w) for w in va["warnings"]] == [no_numbers(w) for w in vb["warnings"]], \
+            f"{name}: different warnings\nCLI {va['warnings']}\nbrowser {vb['warnings']}"
+
+
+@pytest.mark.parametrize("stage", ["", "_renamed"], ids=["pending-alt", "with-alt-text"])
+def test_readme_identical_apart_from_measured_numbers(case, stage):
+    a = case["cli" + stage]["README.md"].decode().splitlines()
+    b = case["web" + stage]["README.md"].decode().splitlines()
+    assert len(a) == len(b), "README.md has a different number of lines"
+    for la, lb in zip(a, b):
+        if la.startswith("| ") and "(`" in la:                    # a table row: only the warnings cell may differ, and only in its numbers
+            ca, cb = la.split(" | "), lb.split(" | ")
+            assert ca[:-1] == cb[:-1], f"README row differs:\nCLI     {la}\nbrowser {lb}"
+            assert no_numbers(ca[-1]) == no_numbers(cb[-1]), f"README warnings differ:\nCLI     {la}\nbrowser {lb}"
+        else:
+            assert la == lb, f"README line differs:\nCLI     {la}\nbrowser {lb}"
+
+
+def test_files_are_what_the_manifest_says(case):
+    for side in ("cli_renamed", "web_renamed"):
+        folder, m = case[side], manifest(case[side])
+        assert folder[m["original"]] == case["source"], f"{side}: the original was not copied byte for byte"
+        for name, v in m["variations"].items():
+            with Image.open(io.BytesIO(folder[v["file"]])) as im:
+                assert im.size == (v["width"], v["height"]) and im.format == "JPEG", f"{side}: {v['file']} is {im.format} {im.size}"
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", *sys.argv[1:]]))

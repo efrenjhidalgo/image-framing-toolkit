@@ -15,6 +15,8 @@ size are consistent across a site.
 | `index.html` | Redirect to the dashboard, so the GitHub Pages root URL works. `.nojekyll` makes Pages serve files as they are. |
 | `models/yunet_n_640_640.onnx` | YuNet face detector weights, from the YuNet authors' repo (ShiqiYu/libfacedetection.train). Required for detection. |
 | `requirements.txt` | Locked dependency ranges. |
+| `tests/test_parity.py` | Parity test: runs the same photos through the CLI and the browser app and compares the output folders. `requirements-dev.txt` holds what it needs. |
+| `tests/fixtures/astronaut.png` | Test portrait (NASA, public domain). |
 | `.claude/skills/alt-text-sync/SKILL.md` | Skill that writes per-variation alt text and syncs file names and markup. |
 
 ## Commands
@@ -35,6 +37,7 @@ pip install -r requirements.txt
 ./crop_presets.py photo.jpg --debug              # also write debug.jpg with faces and boxes drawn
 ./crop_presets.py shots/*.jpg --strict           # exit 2 if any crop has a warning
 python3 -m http.server 8000                      # then open /framing-dashboard.html
+python3 tests/test_parity.py                     # CLI and browser app must agree (needs requirements-dev.txt)
 ```
 
 ## Output layout
@@ -117,12 +120,20 @@ output/
   - names: `slugify` / `variation_filename` against `slugify` /
     `variationFilename`.
   - summaries: `write_readme` against `readmeText`.
-- **Detection differs slightly between the two.** The browser pads the photo
-  to the model's fixed 640x640 input and resamples with a canvas; the CLI lets
-  OpenCV reshape the network and resamples with `INTER_AREA`. On clear faces
-  the heads agree within about 1% of head height. Faces scoring near the 0.7
-  threshold can be found by one and not the other. The CLI also retries at
-  1280px when 640px finds nothing; the browser tries 640px then 320px only.
+- **Detection is kept pixel-identical where it can be.** `face-detect.js`
+  reimplements `cv2.resize(..., INTER_AREA)` (`areaResize`, including OpenCV's
+  use of `1/fx` as the step on both axes) so both detectors see the same
+  pixels; the browser then pads to the model's fixed 640x640 input. Do not
+  swap that for canvas scaling: it moved heads by about 1px at model scale and
+  crop boxes by up to 17px on a 2600px photo. Remaining differences: photos
+  over 16 megapixels fall back to canvas scaling in the browser; faces scoring
+  near the 0.7 threshold can be found by one and not the other; the CLI also
+  retries at 1280px when 640px finds nothing, the browser tries 640px then
+  320px only.
+- **Run `python3 tests/test_parity.py` after any change to the duplicated
+  code.** It fails when crop boxes differ by more than 2px, or when file
+  names, `alt-text.json` or `README.md` differ. `rendered_by` is the only
+  field allowed on one side only.
 - **Draft mode.** A photo opened with "Open photo" becomes a draft: an
   in-memory manifest with a variation record per enabled preset. Nothing is on
   disk until "Save to folder" (Chrome/Edge: pick the output
@@ -177,7 +188,11 @@ point is `index.html`. Every push to `main` redeploys it.
 
 ## Verifying a change
 
-There is no test suite. After touching the maths or the layout:
+Run `python3 tests/test_parity.py` first. It covers framing, detection,
+naming and the summary files for a single portrait and a two-person photo,
+with and without Group Mode. It does not cover EXIF rotation, WebP/PNG
+output, reopening a folder, or the folder-save path, so after touching the
+maths or the layout also check by hand:
 
 1. Run the CLI on a photo, then again with `--dry-run`; the boxes printed must
    match `crop_box` in the manifest.
