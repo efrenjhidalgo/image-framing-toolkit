@@ -12,7 +12,7 @@
     if (session) return session;
     if (!window.ort) return Promise.reject(new Error("ONNX Runtime did not load (vendor/ort/ort.wasm.min.js)"));
     ort.env.wasm.wasmPaths = new URL(ORT_DIR, document.baseURI).href;
-    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.numThreads = crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;   // same line in face-detect.js; see coi-sw.js
     session = ort.InferenceSession.create(new URL(MODEL, document.baseURI).href, { executionProviders: ["wasm"] });
     session.catch(() => { session = null; });
     return session;
@@ -31,7 +31,8 @@
 
   // Each new tile is faded in over its overlap with what is already there: along a row of tiles
   // (into `strip`), then the finished row into the image. No tile edge is left showing.
-  async function restore(image, onProgress = () => {}) {
+  // `signal` (an AbortSignal) stops the work between two tiles with an error named "ExportCancelled".
+  async function restore(image, onProgress = () => {}, signal = null) {
     const s = await load(), w = image.width, h = image.height, px = image.data, W = 4 * w, H = 4 * h;
     const fade = 4 * OVERLAP, ramp = Float32Array.from({ length: fade }, (_, k) => (k + 0.5) / fade);
     const result = new ImageData(W, H), out = result.data;
@@ -61,6 +62,7 @@
         answer.restored.dispose(); feed.dispose();               // free this tile's buffers now, not at the next GC
         onProgress(++done, total);
         await breathe();
+        if (signal && signal.aborted) throw Object.assign(new Error("export cancelled"), { name: "ExportCancelled" });
       }
       for (let r = 0; r < SH; r++) for (let x = 0; x < W; x++) {
         const o = ((4 * ty + r) * W + x) * 4, t = (r * W + x) * 3, top = ty > 0 && r < fade;

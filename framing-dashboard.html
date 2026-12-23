@@ -2,6 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script>
+// Threads for the models need a "cross-origin isolated" page. coi-sw.js adds the headers for that;
+// the first visit reloads once so they take effect. Without it everything still works, more slowly.
+if (!crossOriginIsolated && window.isSecureContext && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("coi-sw.js").then(() => navigator.serviceWorker.ready).then(() => {
+    if (sessionStorage.getItem("coiReloaded")) return;                       // tried once already: carry on single-threaded
+    if (document.body && !document.body.classList.contains("empty")) return; // a photo is open: do not lose it
+    sessionStorage.setItem("coiReloaded", "1"); location.reload();
+  }).catch(() => {});
+}
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Framing Dashboard</title>
 <style>
@@ -51,6 +62,7 @@
   .scalebar { display: flex; gap: 10px; align-items: center; min-height: 22px; }
   .prog { flex: 1; display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--dim); }
   .prog b { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .prog button { font-size: 11px; padding: 1px 8px; }
   .prog i { display: block; height: 100%; width: 0; background: var(--accent); }
 
   main { display: grid; grid-template-columns: minmax(320px, 5fr) 7fr; gap: 24px; padding: 24px; }
@@ -147,7 +159,7 @@
     <option value="">Format: same as photo</option><option value="jpg">Format: JPG</option>
     <option value="webp">Format: WebP</option><option value="png">Format: PNG</option></select>
   <span class="setall" title="Export size for every crop. Each crop also has its own 1x / 2x / 4x switch.">Set all <span class="seg" id="scaleAll" role="group" aria-label="Export size for every crop"><button type="button" data-scale="1">1x</button><button type="button" data-scale="2">2x</button><button type="button" data-scale="4">4x</button></span></span>
-  <label class="detail" title="At 2x and 4x: how much of each crop comes from the restoration model. Natural is a plain resize, Max detail is the model alone, which can change faces.">Natural <input id="detail" type="range" min="0" max="100" step="5" value="70" disabled> Max detail <output id="detailOut">70%</output></label>
+  <label class="detail" title="At 2x and 4x: how much of each crop comes from the restoration model. Natural is a plain resize, Max detail is the model alone, which can change faces.">Natural <input id="detail" type="range" min="0" max="100" step="5" value="40" disabled> Max detail <output id="detailOut">40%</output></label>
   <button id="saveSync" class="primary" type="button" disabled>Save to folder</button>
   <button id="zipAll" class="primary" type="button" disabled>Download .zip</button>
   <button id="advBtn" class="quiet" type="button" aria-haspopup="dialog">Advanced</button>
@@ -195,6 +207,11 @@
     <h3>Other ways to save</h3>
     <p id="saveHint"></p>
     <div class="stack" id="advExport"><button id="saveAlt" type="button" disabled>Download alt-text.json only</button></div>
+  </section>
+  <section>
+    <h3>Restoration at 2x and 4x</h3>
+    <p>A crop that already has enough pixels for its size is resized from the photo itself, which keeps its real detail and is instant. Tick this for a large photo that is blurry or heavily compressed.</p>
+    <div class="stack"><label><input id="force" type="checkbox"> Force restore on sharp/large photos</label></div>
   </section>
   <section>
     <h3>Presets</h3>
@@ -264,9 +281,18 @@ function getCrop(name, p) {
 let scales = {};
 const scaleOf = name => scales[name] || 1;
 // True when a saved crop's size switch no longer matches its file: same box, but it must be exported again.
-const rescaled = name => { const v = !draft && manifest?.variations?.[name]; return !!v && (scaleOf(name) !== (v.scale || 1) || (scaleOf(name) > 1 && strength() !== v.detail_strength)); };
+const rescaled = name => {
+  const v = !draft && manifest?.variations?.[name], p = config.presets[name], s = scaleOf(name);
+  if (!v || !p) return false;
+  if (s !== (v.scale || 1)) return true;
+  const model = needsModel(v.crop_box[2] - v.crop_box[0], p.width * s, s), had = v.detail_strength != null;
+  return model !== had || (model && strength() !== v.detail_strength);
+};
+// Whether a crop goes through the restoration model: at 2x and 4x, when the photo has fewer pixels
+// than the file needs, or always when "Force restore" is ticked. Mirror of needs_model in crop_presets.py.
+const needsModel = (cropW, outW, scale) => scale > 1 && ($("force").checked || cropW < outW);
 // Detail strength: the model's share of a 2x / 4x crop, 0..1. One setting for the whole photo.
-const DEFAULT_DETAIL = 0.7;
+const DEFAULT_DETAIL = 0.4;
 const strength = () => Number($("detail").value) / 100;
 function repin() {
   pinned = {};
@@ -413,7 +439,7 @@ function ensureStubs() {
     const v = manifest.variations[name] ||= { label: p.label || name, alt_text: "", alt_status: "pending" };
     const s = scaleOf(name);
     v.width = p.width * s; v.height = p.height * s; v.scale = s;
-    if (s > 1) v.detail_strength = strength(); else delete v.detail_strength;
+    if (needsModel(Math.round(getCrop(name, p).w), v.width, s)) v.detail_strength = strength(); else delete v.detail_strength;
     v.file = variationFilename(manifest.slug, name, v, v.alt_text, ext);
   }
 }
@@ -601,7 +627,7 @@ function render() {
     card.classList.toggle("off", p.enabled === false);
     card.classList.toggle("sel", selected === name);
     const s = scaleOf(name);
-    card.querySelector("h3 span").textContent = `${p.width * s}×${p.height * s}` + (s > 1 ? ` (${s}x)` : "");
+    card.querySelector("h3 span").textContent = `${p.width * s}×${p.height * s}` + (s > 1 ? ` (${s}x${needsModel(Math.round(getCrop(name, p).w), p.width * s, s) ? "" : ", photo's own pixels"})` : "");
     for (const b of card.querySelectorAll(".scale button")) { b.setAttribute("aria-pressed", String(Number(b.dataset.scale) === s)); b.disabled = !manifest; }
     const b = drawPreview(card.querySelector("canvas"), p, name);
     const ul = card.querySelector("ul"); ul.replaceChildren();
@@ -646,7 +672,7 @@ function buildCards() {
         <label class="row"><input type="checkbox" data-k="enabled"> on</label>
         <button class="dl">PNG</button></header>
       <div class="scalebar"><span class="seg scale" role="group" aria-label="Export size"><button type="button" data-scale="1">1x</button><button type="button" data-scale="2">2x</button><button type="button" data-scale="4">4x</button></span>
-        <span class="prog" role="status" hidden><b><i></i></b><span></span></span></div>
+        <span class="prog" role="status" hidden><b><i></i></b><span></span><button class="cancel" type="button">Cancel</button></span></div>
       <canvas></canvas><span class="badge" hidden></span><ul></ul>
       <label class="alt" hidden>Alt text<textarea rows="2" placeholder="Describe what this crop shows"></textarea><code></code></label>
       <details><summary>Adjust</summary><div class="fields">
@@ -705,7 +731,7 @@ $("copyCli").onclick = async () => {
   const sc = sizes.size === 1 ? (sizes.has(1) ? "" : ` --scale ${[...sizes][0]}`)
                               : " --preset-scale " + on.filter(n => scaleOf(n) > 1).map(n => `${n}=${scaleOf(n)}`).join(",");
   const ds = sizes.size > 1 || !sizes.has(1) ? (strength() === DEFAULT_DETAIL ? "" : ` --detail-strength ${strength()}`) : "";
-  const cmd = `./crop_presets.py ${quoted}${h}${sc}${ds}`;
+  const cmd = `./crop_presets.py ${quoted}${h}${sc}${ds}${sc && $("force").checked ? " --force-upscale" : ""}`;
   try { await navigator.clipboard.writeText(cmd); status(`Copied: ${cmd}`); }
   catch { status(`Copy this: ${cmd}`); }
 };
@@ -768,6 +794,8 @@ async function openFolder(name) {
     scales = Object.fromEntries(Object.entries(m.variations || {}).map(([n, v]) => [n, v.scale || 1]));
     const kept = Object.values(m.variations || {}).find(v => v.scale > 1 && v.detail_strength != null);
     $("detail").value = Math.round((kept ? kept.detail_strength : DEFAULT_DETAIL) * 100); restoredCrops.clear();
+    // a crop that had the pixels and was restored anyway was saved with "Force restore" on
+    $("force").checked = Object.values(m.variations || {}).some(v => v.scale > 1 && v.detail_strength != null && v.crop_box[2] - v.crop_box[0] >= v.width);
     document.body.classList.remove("empty");
     repin(); buildCards(); render();
     const n = Object.keys(pinned).length, total = Object.keys(m.variations || {}).length;
@@ -794,14 +822,14 @@ async function writeFile(dir, name, data) {
 }
 // The crop at `scale` times the preset's size. Mirror of render_crop in crop_presets.py.
 // At 2x and 4x the result is strength x (restoration model) + (1 - strength) x (plain resize);
-// the model always runs then, however many pixels the photo has, unless strength is 0. It is
+// the model is skipped when the crop already has the pixels (see needsModel) or strength is 0. It is
 // given the crop as it is, or shrunk to the preset's 1x size if the crop is larger.
 // Canvases are emptied as soon as they are finished with.
 const restoredCrops = new Map();      // finished model crops, so a second export of the same thing is instant
 const modelInputSize = (cw, ch, p) => cw <= p.width ? [cw, ch] : [p.width, p.height];
-async function renderCrop(box, p, ext, scale = 1, strength = 0, onProgress = () => {}) {
+async function renderCrop(box, p, ext, scale = 1, strength = 0, onProgress = () => {}, signal = null) {
   const W = p.width * scale, H = p.height * scale, bw = box[2] - box[0], bh = box[3] - box[1];
-  const restored = scale > 1 && strength > 0;
+  const restored = strength > 0 && needsModel(bw, W, scale);
   const key = [box, W, H, strength, ext].join("|");
   if (restored && restoredCrops.has(key)) return { blob: restoredCrops.get(key), restored };
   const canvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h });
@@ -816,7 +844,7 @@ async function renderCrop(box, p, ext, scale = 1, strength = 0, onProgress = () 
       sctx.imageSmoothingQuality = "high"; sctx.drawImage(img, box[0], box[1], bw, bh, 0, 0, iw, ih);
       const pixels = sctx.getImageData(0, 0, iw, ih);
       free(small);
-      const big = await Upscaler.restore(pixels, onProgress);
+      const big = await Upscaler.restore(pixels, onProgress, signal);
       const sr = canvas(big.width, big.height); sr.getContext("2d").putImageData(big, 0, 0);
       ctx.globalAlpha = strength; ctx.drawImage(sr, 0, 0, sr.width, sr.height, 0, 0, W, H); ctx.globalAlpha = 1;
       free(sr);
@@ -843,7 +871,7 @@ function readmeText(m) {
   return lines.join("\n");
 }
 
-$("fmt").onchange = $("detail").oninput = () => { ensureStubs(); render(); };
+$("fmt").onchange = $("detail").oninput = $("force").onchange = () => { ensureStubs(); render(); };
 for (const b of $("scaleAll").children) b.onclick = () => {
   for (const name of Object.keys(config.presets)) scales[name] = Number(b.dataset.scale);
   render();
@@ -851,46 +879,67 @@ for (const b of $("scaleAll").children) b.onclick = () => {
 
 // Writes the folder for the current photo through `w`:
 //   { read(name) -> Blob|null, write(name, data), remove(name), all: copy unchanged files too }
+// Set while an export is rendering. The Cancel button beside a progress bar aborts it: the model
+// stops after the tile it is on, nothing has been written yet, and finished crops stay in restoredCrops.
+let exportAbort = null;
+const CANCELLED = "Export cancelled. Nothing was written. Crops that had finished are kept, so the next export picks up from there.";
+document.addEventListener("click", e => { if (e.target.closest(".prog .cancel") && exportAbort) { exportAbort.abort(); status("Cancelling after this tile…"); } });
 async function exportAll(w) {
   const m = manifest, iw = img.naturalWidth, ih = img.naturalHeight;
   const done = { rendered: 0, renamed: 0, removed: 0 };
-  if (draft) await w.write(m.original, srcFile);               // the photo's own bytes, untouched
-  else if (w.all) { const o = await w.read(m.original); if (o) await w.write(m.original, o); }
   const exts = Object.values(m.variations || {}).map(v => extOf(v.file));
   const defaultExt = draft ? draftExt() : exts[0] || ".jpg";
   m.variations ||= {};
   const names = new Set([...Object.keys(m.variations), ...Object.keys(config.presets).filter(n => config.presets[n].enabled !== false)]);
+  // 1. Decide what happens to every crop. Nothing is written or changed yet.
+  const plan = [];
   for (const name of names) {
-    const p = config.presets[name]; let v = m.variations[name];
+    const p = config.presets[name], v = m.variations[name];
     const crop = p ? getCrop(name, p) : null;
-    const mustRender = p && p.enabled !== false && (!crop.pinned || rescaled(name));
-    if (draft && !mustRender) { delete m.variations[name]; continue; }   // preset switched off before saving
-    if (!v && !mustRender) continue;
-    const ext = v && v.file ? extOf(v.file) : defaultExt, oldFile = !draft && v && v.file;
-    const alt = ((v && v.alt_text) || "").trim();
+    const mustRender = !!(p && p.enabled !== false && (!crop.pinned || rescaled(name)));
+    if (!(draft && !mustRender) && !v && !mustRender) continue;
+    const ext = v && v.file ? extOf(v.file) : defaultExt;
     const scale = mustRender ? scaleOf(name) : (v && v.scale) || 1;
     const size = { width: p ? p.width * scale : 0, height: p ? p.height * scale : 0 };
-    const newFile = variationFilename(m.slug, name, mustRender ? size : v, alt, ext);
-    if (mustRender) {
-      const l = Math.round(crop.x), t = Math.round(crop.y);
-      const box = [l, t, Math.min(iw, l + Math.max(1, Math.round(crop.w))), Math.min(ih, t + Math.max(1, Math.round(crop.h)))];
-      const detail = strength(), bar = scale > 1 && detail > 0 ? document.querySelector(`.card[data-name="${CSS.escape(name)}"] .prog`) : null;
-      let out;
+    const l = crop ? Math.round(crop.x) : 0, t = crop ? Math.round(crop.y) : 0;
+    const box = crop && [l, t, Math.min(iw, l + Math.max(1, Math.round(crop.w))), Math.min(ih, t + Math.max(1, Math.round(crop.h)))];
+    plan.push({ name, p, crop, mustRender, ext, scale, size, box, detail: strength(), model: mustRender && needsModel(box[2] - box[0], size.width, scale) });
+  }
+  // 2. Render every changed crop into memory. This is the slow part at 2x and 4x, and the part that
+  //    can be cancelled or fail, so it comes before the first write: a stop here leaves no files behind.
+  const abort = exportAbort = new AbortController();
+  try {
+    for (const job of plan) {
+      if (!job.mustRender) continue;
+      const bar = job.model && job.detail > 0 ? document.querySelector(`.card[data-name="${CSS.escape(job.name)}"] .prog`) : null;
       try {
         if (bar) {
-          const tiles = Upscaler.tileCount(...modelInputSize(box[2] - box[0], box[3] - box[1], p));
-          bar.hidden = false; bar.querySelector("i").style.width = "0"; bar.lastElementChild.textContent = `tile 0 of ${tiles}`;
-          status(`Restoring ${p.label || name} to ${size.width}×${size.height}: ${tiles} tiles, about a second each…`);
+          const tiles = Upscaler.tileCount(...modelInputSize(job.box[2] - job.box[0], job.box[3] - job.box[1], job.p));
+          bar.hidden = false; bar.querySelector("i").style.width = "0"; bar.children[1].textContent = `tile 0 of ${tiles}`;
+          status(`Restoring ${job.p.label || job.name} to ${job.size.width}×${job.size.height}: ${tiles} tiles…`);
         }
-        out = await renderCrop(box, p, ext, scale, detail, (done, total) => { if (bar) { bar.querySelector("i").style.width = `${Math.round(done / total * 100)}%`; bar.lastElementChild.textContent = `tile ${done} of ${total}`; } });
+        job.out = await renderCrop(job.box, job.p, job.ext, job.scale, job.detail,
+          (n, total) => { if (bar) { bar.querySelector("i").style.width = `${Math.round(n / total * 100)}%`; bar.children[1].textContent = `tile ${n} of ${total}`; } }, abort.signal);
       } finally { if (bar) bar.hidden = true; }
+    }
+  } finally { exportAbort = null; }
+  // 3. Write.
+  if (draft) await w.write(m.original, srcFile);               // the photo's own bytes, untouched
+  else if (w.all) { const o = await w.read(m.original); if (o) await w.write(m.original, o); }
+  for (const { name, p, crop, mustRender, ext, scale, size, box, detail, model, out } of plan) {
+    let v = m.variations[name];
+    if (draft && !mustRender) { delete m.variations[name]; continue; }   // preset switched off before saving
+    const oldFile = !draft && v && v.file;
+    const alt = ((v && v.alt_text) || "").trim();
+    const newFile = variationFilename(m.slug, name, mustRender ? size : v, alt, ext);
+    if (mustRender) {
       await w.write(newFile, out.blob);
       v = m.variations[name] = { ...(v || {}), label: p.label || name, file: newFile, width: size.width, height: size.height, crop_box: box,
         framing: { eye_y: p.eye_y, target_x: p.target_x, head_to_frame: p.head_to_frame }, safe_zone: p.safe_zone || "none",
         achieved: crop.achieved && Object.fromEntries(Object.entries(crop.achieved).map(([k, x]) => [k, Math.round(x * 1e4) / 1e4])),
         warnings: crop.warnings, alt_text: alt, rendered_by: "dashboard" };
       v.scale = scale;
-      if (scale > 1) v.detail_strength = detail; else delete v.detail_strength;
+      if (model) v.detail_strength = detail; else delete v.detail_strength;
       if (out.restored) v.upscaler = "realesr-general-x4v3"; else delete v.upscaler;
       delete v.upscale_passes;
       done.rendered++;
@@ -923,16 +972,17 @@ $("saveSync").onclick = async () => {
   let started = false;
   try {
     let dir = current && current.dir, root = rootDir;
+    var made = null;                                 // a folder created for this save, removed again if it is cancelled
     if (draft) {                                     // first save of a photo opened here: choose the output folder
       root = await showDirectoryPicker({ mode: "readwrite" });
       dir = await root.getDirectoryHandle(manifest.slug, { create: true });
       const existing = await dir.getFileHandle("alt-text.json").then(h => h.getFile(), () => null);
+      made = root;
       if (existing) throw new Error(`${root.name}/${manifest.slug}/ already holds a processed photo. Use Advanced, Open saved folder to edit it, or rename this photo`);
     }
     if ((await dir.requestPermission?.({ mode: "readwrite" })) === "denied") throw new Error("write permission was refused");
     const read = async n => { try { return await (await dir.getFileHandle(n)).getFile(); } catch { return null; } };
-    started = true;
-    const d = await exportAll({ read, write: (n, data) => writeFile(dir, n, data), remove: n => dir.removeEntry(n).catch(() => {}), all: false });
+    const d = await exportAll({ read, write: (n, data) => { started = true; return writeFile(dir, n, data); }, remove: n => dir.removeEntry(n).catch(() => {}), all: false });
     let indexNote = " Run ./crop_presets.py --sync to refresh output/index.json.";
     if (root) {
       const m = manifest; let index = { images: {} };
@@ -947,7 +997,8 @@ $("saveSync").onclick = async () => {
     refreshHead(); repin(); buildCards();
     status(`Saved to ${root ? root.name + "/" : ""}${dir.name}/: ${summary(d)}` + indexNote);
   } catch (err) {
-    if (err.name !== "AbortError") status(`Save failed: ${err.message}.` + (started ? " Some files may already have been written." : " Nothing was written.") + " Download .zip always works.", true);
+    if (err.name === "ExportCancelled") { if (made) await made.removeEntry(manifest.slug).catch(() => {}); status(CANCELLED); }
+    else if (err.name !== "AbortError") status(`Save failed: ${err.message}.` + (started ? " Some files may already have been written." : " Nothing was written.") + " Download .zip always works.", true);
   }
   render();
 };
@@ -993,7 +1044,7 @@ $("zipAll").onclick = async () => {
     if (current) { const get = current.get; current = { ...current, get: async n => held.get(n) || get(n) }; }
     status(`${slug}.zip downloaded: ${files.length} files, ${summary(d).replace(/, \d+ old file\(s\) deleted\./, ".")}` +
       (wasDraft ? " Unzip it into your output folder." : " Unzip it over the old folder; delete any leftover pending-alt files."));
-  } catch (err) { status(`Could not build the .zip: ${err.message}`, true); }
+  } catch (err) { if (err.name === "ExportCancelled") status(CANCELLED); else status(`Could not build the .zip: ${err.message}`, true); }
   render();
 };
 

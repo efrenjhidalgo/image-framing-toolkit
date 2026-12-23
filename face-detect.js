@@ -15,7 +15,7 @@
     if (session) return session;
     if (!window.ort) throw new Error("ONNX Runtime did not load (vendor/ort/ort.wasm.min.js)");
     ort.env.wasm.wasmPaths = new URL(ORT_DIR, document.baseURI).href;
-    ort.env.wasm.numThreads = 1;         // threads need cross-origin isolation, which static hosts lack
+    ort.env.wasm.numThreads = crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;   // threads need cross-origin isolation: see coi-sw.js
     session = ort.InferenceSession.create(new URL(MODEL, document.baseURI).href, { executionProviders: ["wasm"] });
     session.catch(() => { session = null; });        // a failed load can be retried on the next photo
     return session;

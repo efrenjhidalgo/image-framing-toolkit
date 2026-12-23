@@ -44,6 +44,7 @@ The first photo takes a few seconds longer while the face detector (about
 | `face-detect.js`, `vendor/ort/` | Face detection in the browser, and the runtime it needs. |
 | `upscale.js`, `vendor/realesrgan/` | Restoration at 2x and 4x, and the model it uses. |
 | `index.html` | Sends visitors to the app. |
+| `coi-sw.js` | Lets the browser use several processor cores (see "Export at 2x or 4x"). |
 | `presets.json` | The component sizes and framing rules. Shared by both tools. |
 | `models/yunet_n_640_640.onnx` | Face detector weights (YuNet). Required for detection. |
 | `.claude/skills/alt-text-sync/` | Instructions for Claude Code to write alt text for each crop. |
@@ -155,16 +156,23 @@ Crops in one folder can have different sizes. On the command line:
 ```bash
 ./crop_presets.py photo.jpg --scale 2                    # every crop (--upscale means the same)
 ./crop_presets.py photo.jpg --preset-scale hero=4,card=2 # a size per preset
-./crop_presets.py photo.jpg --scale 4 --detail-strength 0.4
+./crop_presets.py photo.jpg --scale 4 --detail-strength 0.6
+./crop_presets.py big.jpg --scale 2 --force-upscale       # restore even where the photo has the pixels
 ```
 
-1x is the plain crop. At 2x and 4x every crop goes through a restoration
-model (Real-ESRGAN's `realesr-general-x4v3`, 4.9 MB, in `vendor/realesrgan/`)
-that removes blur, noise and JPEG blocks and redraws edges and texture. This
-happens whatever the photo's size, so a large but soft or compressed photo is
-cleaned too.
+1x is the plain crop. At 2x and 4x, a crop that has fewer pixels than the
+file needs goes through a restoration model (Real-ESRGAN's
+`realesr-general-x4v3`, 4.9 MB, in `vendor/realesrgan/`) that removes blur,
+noise and JPEG blocks and redraws edges and texture.
 
-The **Natural ↔ Max detail** slider (`--detail-strength`, default 70%) sets
+A crop that already has enough pixels skips the model: it is resized straight
+from your photo, keeps its real detail and exports at once. The card says
+"photo's own pixels" when that applies. If such a photo is blurry or heavily
+compressed and you want it cleaned anyway, tick **Force restore on
+sharp/large photos** under Advanced (`--force-upscale` on the command line).
+The app does not judge sharpness; it only counts pixels.
+
+The **Natural ↔ Max detail** slider (`--detail-strength`, default 40%) sets
 how much of the result is the model's and how much is a plain resize of your
 photo:
 
@@ -179,13 +187,18 @@ Things to know before relying on it:
   teeth are drawn afresh. Check every face at full size before publishing a
   2x or 4x portrait. Lower the slider if the person stops looking like
   themselves.
-- **It is slow in the browser.** About a second per tile, and a card shows
-  `tile 12 of 80` while it works. Two crops of a small photo took 12 seconds;
-  all five crops of a 1920x1080 photo took almost 7 minutes. The command line
-  did the same job in 36 seconds. Exporting the same crops again is instant.
-- **A sharp, large photo does not need it.** The model works from the crop at
-  the preset's 1x size, so real fine detail beyond that only survives through
-  the plain-resize share. For such photos use 1x, or a low detail strength.
+- **It takes a while in the browser.** A card shows `tile 12 of 80` and a
+  **Cancel** button while it works. Cancel stops after the current tile and
+  writes nothing; crops that had finished are kept, so exporting again picks
+  up from there. With four processor cores, all five crops of a 1920x1080
+  photo at 4x took about two minutes (the command line: 36 seconds), and
+  five crops of a small photo 14 seconds.
+- **The page reloads once on your first visit.** That switches on the use of
+  several cores (`coi-sw.js`). Where the browser does not allow it, the app
+  still works, about three times slower.
+- **Forcing it on a sharp photo makes the photo worse.** The model works from
+  the crop at the preset's 1x size, so real fine detail beyond that only
+  survives through the plain-resize share.
 - Changing a size or the slider keeps the crop box and the alt text. In a
   saved folder, change them and save again; only the affected crops are
   exported anew.
@@ -257,7 +270,8 @@ python3 tests/test_parity.py       # or: pytest tests/
 It starts its own local server, opens the app in headless Chromium, and
 compares the two output folders for a single portrait (at 1x, at 2x, with a
 different size per crop, and at detail strength 0 and 1) and a two-person
-photo (framed alone, with Group Mode, and with a 2x crop in Group Mode). It
+photo (framed alone, with Group Mode, with a crop large enough to skip the
+model, and with the model forced on it). It
 checks that:
 
 - both find the same faces, within 2px;
@@ -268,10 +282,11 @@ checks that:
   line for line (measured numbers inside warnings may differ in the last
   digit);
 - every file is exactly the preset size times its scale, the model ran on
-  every 2x and 4x crop (and not at detail strength 0), and the two tools'
+  exactly the 2x and 4x crops that lacked pixels or were forced (and not at
+  detail strength 0), and the two tools'
   scaled crops differ by less than 3 brightness levels on average.
 
-It takes about five minutes, most of it the browser running the model. It does not test EXIF-rotated photos, WebP or PNG
+It takes about three minutes, most of it the browser running the model. It does not test EXIF-rotated photos, WebP or PNG
 output, or saving straight to a folder.
 
 ## Licence

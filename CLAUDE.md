@@ -14,6 +14,7 @@ size are consistent across a site.
 | `vendor/ort/` | ONNX Runtime Web 1.31.1, WebAssembly build, unmodified (MIT). About 15 MB. |
 | `upscale.js` | The 4x restoration model in the browser (`window.Upscaler.restore`). Mirror of `restore_4x` in the CLI. |
 | `vendor/realesrgan/` | `realesr-general-x4v3.onnx` (4.9 MB, BSD-3-Clause, from Real-ESRGAN), its licence, source note and `convert.py`, which rebuilds it from the original PyTorch weights. |
+| `coi-sw.js` | Service worker that adds the two headers browsers require before WebAssembly may use threads. Registered by the dashboard; caches nothing. |
 | `index.html` | Redirect to the dashboard, so the GitHub Pages root URL works. `.nojekyll` makes Pages serve files as they are. |
 | `models/yunet_n_640_640.onnx` | YuNet face detector weights, from the YuNet authors' repo (ShiqiYu/libfacedetection.train). Required for detection. |
 | `requirements.txt` | Locked dependency ranges. |
@@ -31,7 +32,8 @@ pip install -r requirements.txt
 ./crop_presets.py photo.jpg --format webp        # jpg | png | webp
 ./crop_presets.py photo.jpg --scale 4            # every crop at 1, 2 or 4 times the preset size (--upscale = --scale 2)
 ./crop_presets.py photo.jpg --preset-scale hero=4,card=2   # per preset; the rest follow --scale
-./crop_presets.py photo.jpg --scale 2 --detail-strength 0.4   # at 2x/4x: share of the restoration model, 0-1 (default 0.7)
+./crop_presets.py photo.jpg --scale 2 --detail-strength 0.4   # at 2x/4x: share of the restoration model, 0-1 (default 0.4)
+./crop_presets.py big.jpg --scale 2 --force-upscale   # run the model even on crops that already have the pixels
 ./crop_presets.py team.jpg --face 2              # several faces: frame the 2nd from the left (default: largest)
 ./crop_presets.py team.jpg --group               # frame every detected face together
 ./crop_presets.py team.jpg --group-auto          # same, ignoring faces under 60% of the tallest
@@ -137,13 +139,20 @@ output/
   card (`scales`, default 1x, reset when a new photo is opened), "Set all" and
   the Natural / Max detail slider in the toolbar.
   - The file is the preset size times the scale. The manifest records that
-    real size in `width` / `height` and `scale` on every entry; at 2x and 4x
-    also `detail_strength`, and `upscaler` (`"realesr-general-x4v3"`) when the
-    model ran. Entries without `scale` are 1x.
-  - 1x is the plain crop, as before. **At 2x and 4x the model always runs**,
-    even when the photo already has the pixels (this was asked for: blurry or
-    compressed large photos get cleaned too). The one exception is detail
-    strength 0, which is a plain resize and skips the model.
+    real size in `width` / `height` and `scale` on every entry;
+    `detail_strength` on crops the model applies to, and `upscaler`
+    (`"realesr-general-x4v3"`) when it ran. Entries without `scale` are 1x.
+  - 1x is the plain crop, as before. **At 2x and 4x the model runs only on
+    crops with fewer pixels than the file needs** (`needs_model` /
+    `needsModel`: crop width < target width). A crop that already has them is
+    resized straight from the photo, keeps its real detail and is instant; the
+    card says "photo's own pixels" and the entry has no `detail_strength`.
+    `--force-upscale` / "Force restore on sharp/large photos" (Advanced
+    drawer, off by default) runs the model on those too, for large photos
+    that are blurry or compressed. Detail strength 0 is always a plain resize.
+    An earlier version ran the model on everything; that made sharp photos
+    worse and was reverted on request.
+  - `DEFAULT_DETAIL` is 0.4 (was 0.7): faces stay closer to the photo.
   - Pipeline: (a) plain = the crop resized to the target; (b) the model's
     input = the crop as it is, or shrunk to the preset's 1x size when it is
     larger, which bounds the work at the preset's own pixel count; (c) the
@@ -164,6 +173,20 @@ output/
     and mixes on the canvas, never through `getImageData` at the target size.
     Finished model crops are kept in `restoredCrops` (cleared with the photo),
     so exporting the same thing again is instant. Keep all three.
+  - Export order in the browser (`exportAll`): plan every crop, render all
+    changed crops into memory, and only then write. Cancel (the button beside
+    a card's progress bar, `exportAbort`) and encoding failures therefore
+    leave no files behind; the model stops between tiles with an error named
+    `ExportCancelled`, and a folder created for a first save is removed.
+    Do not move writes ahead of the render loop.
+  - Threads: the dashboard registers `coi-sw.js` and reloads once on the
+    first visit so the page is cross-origin isolated; `face-detect.js` and
+    `upscale.js` then set `ort.env.wasm.numThreads` to up to 4 (the same
+    expression in both, since the first session to load fixes it). Where
+    service workers are unavailable everything runs single-threaded as
+    before. Threads did not change detection or model output in the parity
+    test. Playwright's `page.route` does not see requests that pass through
+    the worker; tests that need it block service workers.
   - The crop box does not depend on scale or strength, so alt text is kept
     when only those change. In a saved folder the switches and the slider stay
     live: a change turns the affected badges amber and "Save to folder"
@@ -241,8 +264,8 @@ point is `index.html`. Every push to `main` redeploys it.
 Run `python3 tests/test_parity.py` first. It covers framing, detection,
 naming and the summary files for a single portrait and a two-person photo,
 with and without Group Mode, plus 2x on every crop, mixed scales, detail
-strength 0 and 1, and a scaled crop in Group Mode. It takes about five
-minutes, nearly all of it the browser running the model. It does not cover EXIF rotation, WebP/PNG
+strength 0 and 1, the high-resolution bypass and `--force-upscale` in Group
+Mode. It takes about three minutes, nearly all of it the browser running the model. It does not cover EXIF rotation, WebP/PNG
 output, reopening a folder, or the folder-save path, so after touching the
 maths or the layout also check by hand:
 
@@ -282,15 +305,20 @@ maths or the layout also check by hand:
 - The restoration model is generative. It removes blur, noise and JPEG blocks
   and redraws edges, but skin comes out smooth and eyes and teeth are redrawn,
   not recovered: at high detail strength a face can stop looking like the
-  person. The default of 0.7 is a compromise, not a guarantee. On a sharp,
-  large photo 2x and 4x make the result worse than 1x resized by hand, because
-  the model only ever sees the crop at the preset's 1x size.
-- It is slow in the browser: about one second per tile in single-threaded
-  WebAssembly. A full set of five crops at 2x or 4x from a 1920x1080 photo
-  took 6.8 minutes in headless Chromium; the CLI took 36 seconds. Small photos
-  are quick (12 s for two crops of a 320px photo). There is no cancel button.
-  GitHub Pages does not send the headers that multi-threaded WebAssembly
-  needs; a service worker that adds them would be the next step.
+  person. The default of 0.4 is a compromise, not a guarantee. With
+  "Force restore" on a sharp, large photo the result is worse than the plain
+  resize, because the model only ever sees the crop at the preset's 1x size.
+- It is still slow in the browser. With 4 threads a full set of five crops
+  at 4x from a 1920x1080 photo took 125 seconds in headless Chromium (406 s
+  single-threaded; the CLI takes 36 s). Single-threaded it is about one
+  second per tile. Cancel stops it between tiles.
+- The first visit reloads the page once, about half a second in, to switch
+  threads on. If a photo is already open by then the reload is skipped and
+  that visit stays single-threaded. The service worker's scope is this site's
+  folder; it adds headers to this site's responses and nothing else.
+- The bypass compares pixel counts, not sharpness. A crop with enough pixels
+  that is blurry is left alone unless "Force restore" is ticked; nothing
+  detects blur.
 - The ONNX conversion was checked by its output, not number for number against
   PyTorch (see `vendor/realesrgan/README.txt`).
 - `--scale 2` / `4` need `onnxruntime` (in `requirements.txt`) when the model
@@ -298,4 +326,4 @@ maths or the layout also check by hand:
 - A 4x `hero` is 7680x3200 (24.6 megapixels); iOS Safari limits a canvas to
   about 16.7 megapixels, so that export is expected to fail there with a
   message. Not tested on a real device.
-- The CLI peaks at about 670 MB for a full 4x set; the browser's JS heap stays under 100 MB.
+- The CLI peaks at about 670 MB for a full 4x set; the browser's JS heap reached 130 MB, since finished crops are held until all are rendered.

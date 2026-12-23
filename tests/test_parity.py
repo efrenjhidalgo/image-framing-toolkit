@@ -56,10 +56,13 @@ CASES = {
     # Detail strength at both ends: 0 is a plain resize (no model), 1 is the model alone.
     "detail-0": dict(image="astronaut", group=False, scale={"card": 4}, detail=0.0),
     "detail-100": dict(image="astronaut", group=False, scale={"testimonial": 4}, detail=1.0),
-    # Group Mode on the large photo: the crop has more pixels than the preset, and the model still runs.
-    "group-2x": dict(image="pair", group=True, scale={"testimonial": 2}, detail=0.5),
+    # Group Mode on the large photo. testimonial's crop already has the pixels for 2x, so it is
+    # resized from the photo and the model is skipped; card at 4x has not, so the model runs.
+    "bypass-2x": dict(image="pair", group=True, scale={"testimonial": 2, "card": 4}),
+    # The same crop with --force-upscale / "Force restore": the model runs anyway.
+    "force-2x": dict(image="pair", group=True, scale={"testimonial": 2}, detail=0.5, force=True),
 }
-DEFAULT_DETAIL = 0.7
+DEFAULT_DETAIL = 0.4
 # At 2x and 4x both sides run the same model on the same tiles, then resize, mix and encode with
 # different code (Pillow against the browser canvas). Mean difference allowed between their crops,
 # in levels of 255.
@@ -97,8 +100,9 @@ def scale_args(scale):
     return ["--scale", scale] if scale != 1 else []
 
 
-def cli_outputs(image, out, group, scale=1, detail=DEFAULT_DETAIL):
+def cli_outputs(image, out, group, scale=1, detail=DEFAULT_DETAIL, force=False):
     run_cli(image, "-o", out, "--format", "jpg", *(["--group"] if group else []), *scale_args(scale),
+            *(["--force-upscale"] if force else []),
             *(["--detail-strength", detail] if detail != DEFAULT_DETAIL else []))
     folder = out / image.stem
     first = read_folder(folder)
@@ -148,11 +152,20 @@ def export_zip(page):
         return {name.split("/", 1)[1]: z.read(name) for name in z.namelist()}
 
 
-def browser_outputs(browser, server, image, group, cli_manifest, scale=1, detail=DEFAULT_DETAIL):
+def browser_outputs(browser, server, image, group, cli_manifest, scale=1, detail=DEFAULT_DETAIL, force=False):
     page = browser.new_page(accept_downloads=True)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(server)
+    # The first visit registers coi-sw.js and reloads once to turn threads on; wait until that is over.
+    for _ in range(40):
+        try:
+            if page.evaluate("crossOriginIsolated && document.readyState === 'complete'"):
+                break
+        except Exception:                                        # the reload itself
+            pass
+        page.wait_for_timeout(250)
+    assert page.evaluate("crossOriginIsolated && ort.env.wasm.numThreads >= 1"), "the page did not become cross-origin isolated"
     page.set_input_files("#imgFile", str(image))
     page.wait_for_function("/found|no face|unavailable/.test(document.getElementById('status').textContent)", timeout=120_000)
     status = page.text_content("#status")
@@ -165,6 +178,10 @@ def browser_outputs(browser, server, image, group, cli_manifest, scale=1, detail
             page.click(f'.card[data-name="{name}"] .scale button[data-scale="{n}"]')
     elif scale != 1:                                             # the toolbar's "Set all"
         page.click(f'#scaleAll button[data-scale="{scale}"]')
+    if force:                                                    # Advanced > Force restore on sharp/large photos
+        page.click("#advBtn")
+        page.check("#force")
+        page.click("#advClose")
     if detail != DEFAULT_DETAIL:                                 # the toolbar's Natural / Max detail slider
         page.eval_on_selector("#detail", "(el, v) => { el.value = v; el.dispatchEvent(new Event('input')); }", round(detail * 100))
     first = export_zip(page)
@@ -192,9 +209,10 @@ def results(tmp_path_factory, browser, server):
     out = {}
     for case, spec in CASES.items():
         scale, detail = spec.get("scale", 1), spec.get("detail", DEFAULT_DETAIL)
-        cli_first, cli_renamed = cli_outputs(images[spec["image"]], tmp / f"out-{case}", spec["group"], scale, detail)
-        web = browser_outputs(browser, server, images[spec["image"]], spec["group"], json.loads(cli_first["alt-text.json"]), scale, detail)
-        out[case] = dict(scale=scale, detail=detail, name=case,
+        force = spec.get("force", False)
+        cli_first, cli_renamed = cli_outputs(images[spec["image"]], tmp / f"out-{case}", spec["group"], scale, detail, force)
+        web = browser_outputs(browser, server, images[spec["image"]], spec["group"], json.loads(cli_first["alt-text.json"]), scale, detail, force)
+        out[case] = dict(scale=scale, detail=detail, force=force, name=case,
                          cli=cli_first, cli_renamed=cli_renamed, web=web[0], web_renamed=web[1], web_same_heads=web[2],
                          source=images[spec["image"]].read_bytes())
     return out
@@ -318,19 +336,23 @@ def scale_of(case, name):
     return case["scale"].get(name, 1) if isinstance(case["scale"], dict) else case["scale"]
 
 
-def test_model_runs_on_every_scaled_crop(case):
-    """At 2x and 4x the model always runs, whatever the photo's size, unless the detail strength is 0."""
+def test_model_runs_only_where_pixels_are_missing(case):
+    """At 2x and 4x the model runs on crops with fewer pixels than the file needs. A crop that has
+    them is resized from the photo, unless forced. Detail strength 0 never uses the model."""
     for side in ("cli", "web"):
         for name, v in manifest(case[side])["variations"].items():
-            n = scale_of(case, name)
-            if n == 1:
-                assert "upscaler" not in v and "detail_strength" not in v, f"{side}: {name} is 1x but records {v}"
-                continue
-            assert v["detail_strength"] == case["detail"], f"{side}: {name} records detail {v['detail_strength']}"
-            assert (v.get("upscaler") == "realesr-general-x4v3") == (case["detail"] > 0), f"{side}: {name} upscaler is {v.get('upscaler')}"
-    if case["name"] == "group-2x":                              # the always-on case: more pixels than the target, model still used
-        v = manifest(case["cli"])["variations"]["testimonial"]
-        assert v["crop_box"][2] - v["crop_box"][0] > 600 and v["upscaler"], "expected a crop larger than the preset"
+            crop_w = v["crop_box"][2] - v["crop_box"][0]
+            modelled = scale_of(case, name) > 1 and (case["force"] or crop_w < v["width"])
+            assert ("detail_strength" in v) == modelled, f"{side}: {name} (crop {crop_w}px for {v['width']}px) records {v.get('detail_strength')}"
+            if modelled:
+                assert v["detail_strength"] == case["detail"], f"{side}: {name} records detail {v['detail_strength']}"
+            assert (v.get("upscaler") == "realesr-general-x4v3") == (modelled and case["detail"] > 0), f"{side}: {name} upscaler is {v.get('upscaler')}"
+    if case["name"] in ("bypass-2x", "force-2x"):
+        v = manifest(case["cli"])["variations"]
+        assert v["testimonial"]["crop_box"][2] - v["testimonial"]["crop_box"][0] >= 1200, "expected a crop with enough pixels for 2x"
+        assert ("upscaler" in v["testimonial"]) == case["force"]
+        if case["name"] == "bypass-2x":
+            assert "upscaler" in v["card"], "card has too few pixels for 4x and must be restored"
 
 
 def test_detail_strength_changes_the_picture(results):
