@@ -3,6 +3,8 @@
 Crop portraits to a fixed set of component sizes so that eyes, head position
 and head size line up across a website.
 
+**Use it now: <https://efrenjhidalgo.github.io/image-framing-toolkit/>**
+
 You give it a photo. It finds the face, then writes one crop per component
 (hero banner, grid card, avatar and so on), each framed to the rules in
 `presets.json`.
@@ -17,7 +19,7 @@ Both produce the same folder of files.
 
 ## Use it in the browser
 
-Open the app (see [Hosting](#hosting) for the link), then:
+Open <https://efrenjhidalgo.github.io/image-framing-toolkit/>, then:
 
 1. **Open photo**, or drop a photo on the page. Faces are found automatically.
 2. Check the five previews. Each lists any framing target it could not meet.
@@ -143,9 +145,10 @@ If a later run crops a photo differently, its old alt text is kept as
 ## Hosting
 
 The app is a static site: any web server that serves this folder will run it.
-On GitHub Pages it lives at
-<https://efrenjhidalgo.github.io/image-framing-toolkit/> once Pages is enabled
-for the repository (Settings, Pages, deploy from the `main` branch).
+This repository is published with GitHub Pages at
+<https://efrenjhidalgo.github.io/image-framing-toolkit/>, and every push to
+`main` updates it. A fork gets its own copy by enabling Pages (Settings,
+Pages, deploy from the `main` branch).
 
 To run it on your own computer:
 
