@@ -391,23 +391,24 @@ def model_input_size(crop_w: int, crop_h: int, base_w: int, base_h: int) -> tupl
     return (crop_w, crop_h) if crop_w <= base_w else (base_w, base_h)
 
 
-def needs_model(crop_w: int, out_w: int, scale: int, force: bool) -> bool:
-    """Whether a crop goes through the restoration model: at 2x and 4x, when the photo has fewer
-    pixels than the file needs. A crop that already has them is resized from the photo itself,
-    unless `force` asks for the clean-up anyway. Mirror of needsModel in the dashboard."""
-    return scale > 1 and (force or crop_w < out_w)
+def photo_restores(crops, force: bool) -> bool:
+    """One decision for the whole photo, so its 2x and 4x crops all look alike: the restoration
+    model is used if any of them has fewer pixels than its file needs, or if `force` asks for it.
+    `crops` is (crop width, file width, scale) for every crop of this run. Mirror of photoRestores
+    in the dashboard."""
+    return force or any(scale > 1 and crop_w < out_w for crop_w, out_w, scale in crops)
 
 
 def render_crop(img: Image.Image, box, base_w: int, base_h: int, scale: int, strength: float,
-                force: bool = False) -> Image.Image:
+                model: bool = True) -> Image.Image:
     """The crop at scale times the preset's size. Mirror of renderCrop in the dashboard.
 
     At 2x and 4x the result is strength x (restoration model) + (1 - strength) x (plain resize).
-    The model is skipped when the crop already has the pixels (see needs_model) or strength is 0.
+    `model` is the photo's decision (see photo_restores); strength 0 is always a plain resize.
     """
     out_w, out_h = base_w * scale, base_h * scale
     crop = img.crop(box)
-    if strength <= 0 or not needs_model(box[2] - box[0], out_w, scale, force):
+    if scale == 1 or strength <= 0 or not model:
         return crop.resize((out_w, out_h), Image.Resampling.LANCZOS)
     import numpy as np
     alpha = "A" in crop.getbands() or (crop.mode == "P" and "transparency" in crop.info)
@@ -562,6 +563,9 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
             shutil.copyfile(src, folder / original)      # byte-for-byte, never re-encoded
 
     variations, warned, boxes = {}, False, []
+    photo_model = photo_restores(
+        [(a["results"][n]["box"][2] - a["results"][n]["box"][0], presets[n]["width"] * args.scales[n], args.scales[n])
+         for n in chosen], args.force_upscale)
     for name in chosen:
         p, res = presets[name], a["results"][name]
         box = list(res["box"])
@@ -569,12 +573,12 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
         alt, previous = (prev.get("alt_text") or "").strip(), prev.get("previous_alt_text")
         if alt and prev.get("crop_box") != box:          # re-framed: old alt text is stale
             alt, previous = "", alt
-        # The file is `scale` times the preset's size. At 2x and 4x the restoration model
-        # always runs (unless the detail strength is 0) and is mixed with a plain resize.
+        # The file is `scale` times the preset's size. Whether the restoration model is used at
+        # 2x and 4x is decided once for the photo (photo_restores), never crop by crop.
         scale = args.scales[name]
         out_w, out_h = p["width"] * scale, p["height"] * scale
         strength = args.detail_strength
-        modelled = needs_model(box[2] - box[0], out_w, scale, args.force_upscale)
+        modelled = scale > 1 and photo_model
         restored = modelled and strength > 0
         v = {
             "label": p.get("label", name),
@@ -600,7 +604,7 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
             stale_file = prev.get("file")
             if stale_file and stale_file != v["file"]:
                 (folder / stale_file).unlink(missing_ok=True)
-            save_image(render_crop(img, res["box"], p["width"], p["height"], scale, strength, args.force_upscale),
+            save_image(render_crop(img, res["box"], p["width"], p["height"], scale, strength, photo_model),
                        folder / v["file"], args.quality)
         l, t, r, b = res["box"]
         print(f"  {name:<12} {out_w}x{out_h:<5} box=({l},{t})-({r},{b})  "
@@ -740,7 +744,7 @@ def main() -> int:
     ap.add_argument("--quality", type=int, default=88, help="JPEG/WebP quality (default 88)")
     ap.add_argument("--scale", type=int, choices=SCALES, metavar="{1,2,4}",
                     help="write every crop at 1, 2 or 4 times the preset's size (default 1). At 2 and 4 "
-                         "the restoration model runs on crops with fewer pixels than that")
+                         "the restoration model runs on all of them if any has fewer pixels than that")
     ap.add_argument("--upscale", action="store_true", help="same as --scale 2")
     ap.add_argument("--preset-scale", action="append", metavar="NAME=N[,NAME=N...]",
                     help="scale for single presets, overriding --scale: e.g. hero=4,card=2")
@@ -753,8 +757,8 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="report crops, write nothing")
     ap.add_argument("--strict", action="store_true", help="exit 2 if any crop has a warning")
     ap.add_argument("--force-upscale", action="store_true",
-                    help="at 2x and 4x, run the restoration model even on crops that already have enough "
-                         "pixels (for large photos that are blurry or heavily compressed)")
+                    help="at 2x and 4x, run the restoration model even when every such crop already has "
+                         "enough pixels (for large photos that are blurry or heavily compressed)")
     ap.add_argument("--force", action="store_true",
                     help="replace a folder that holds a different source file")
     ap.add_argument("--debug", action="store_true",

@@ -59,6 +59,7 @@ if (!crossOriginIsolated && window.isSecureContext && "serviceWorker" in navigat
   .detail { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 12px; white-space: nowrap; }
   .detail input { width: 90px; } .detail output { min-width: 3ch; }
   .setall { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 12px; white-space: nowrap; }
+  .enh { font-size: 11px; padding: 1px 8px; white-space: nowrap; }
   .scalebar { display: flex; gap: 10px; align-items: center; min-height: 22px; }
   .prog { flex: 1; display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--dim); }
   .prog b { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
@@ -210,7 +211,7 @@ if (!crossOriginIsolated && window.isSecureContext && "serviceWorker" in navigat
   </section>
   <section>
     <h3>Restoration at 2x and 4x</h3>
-    <p>A crop that already has enough pixels for its size is resized from the photo itself, which keeps its real detail and is instant. Tick this for a large photo that is blurry or heavily compressed.</p>
+    <p>The model is used on every 2x and 4x crop of a photo as soon as one of them lacks pixels. When all of them have enough, they are resized from the photo itself, which keeps its real detail and is instant. Tick this (or click "Enhance anyway" on a card) for a large photo that is blurry or heavily compressed.</p>
     <div class="stack"><label><input id="force" type="checkbox"> Force restore on sharp/large photos</label></div>
   </section>
   <section>
@@ -285,12 +286,19 @@ const rescaled = name => {
   const v = !draft && manifest?.variations?.[name], p = config.presets[name], s = scaleOf(name);
   if (!v || !p) return false;
   if (s !== (v.scale || 1)) return true;
-  const model = needsModel(v.crop_box[2] - v.crop_box[0], p.width * s, s), had = v.detail_strength != null;
+  const model = needsModel(s), had = v.detail_strength != null;
   return model !== had || (model && strength() !== v.detail_strength);
 };
-// Whether a crop goes through the restoration model: at 2x and 4x, when the photo has fewer pixels
-// than the file needs, or always when "Force restore" is ticked. Mirror of needs_model in crop_presets.py.
-const needsModel = (cropW, outW, scale) => scale > 1 && ($("force").checked || cropW < outW);
+// One decision for the whole photo, so its 2x and 4x crops all look alike: the restoration model is
+// used if any of them has fewer pixels than its file needs, or when "Enhance anyway" / "Force
+// restore" is on. Mirror of photo_restores in crop_presets.py.
+function cropBox(name, p) {
+  const c = getCrop(name, p), l = Math.round(c.x), t = Math.round(c.y);
+  return [l, t, Math.min(img.naturalWidth, l + Math.max(1, Math.round(c.w))), Math.min(img.naturalHeight, t + Math.max(1, Math.round(c.h)))];
+}
+const photoShort = () => Object.entries(config.presets).some(([n, p]) => { if (p.enabled === false || scaleOf(n) === 1) return false; const b = cropBox(n, p); return b[2] - b[0] < p.width * scaleOf(n); });
+const photoRestores = () => $("force").checked || photoShort();
+const needsModel = scale => scale > 1 && photoRestores();
 // Detail strength: the model's share of a 2x / 4x crop, 0..1. One setting for the whole photo.
 const DEFAULT_DETAIL = 0.4;
 const strength = () => Number($("detail").value) / 100;
@@ -439,7 +447,7 @@ function ensureStubs() {
     const v = manifest.variations[name] ||= { label: p.label || name, alt_text: "", alt_status: "pending" };
     const s = scaleOf(name);
     v.width = p.width * s; v.height = p.height * s; v.scale = s;
-    if (needsModel(Math.round(getCrop(name, p).w), v.width, s)) v.detail_strength = strength(); else delete v.detail_strength;
+    if (needsModel(s)) v.detail_strength = strength(); else delete v.detail_strength;
     v.file = variationFilename(manifest.slug, name, v, v.alt_text, ext);
   }
 }
@@ -627,7 +635,17 @@ function render() {
     card.classList.toggle("off", p.enabled === false);
     card.classList.toggle("sel", selected === name);
     const s = scaleOf(name);
-    card.querySelector("h3 span").textContent = `${p.width * s}×${p.height * s}` + (s > 1 ? ` (${s}x${needsModel(Math.round(getCrop(name, p).w), p.width * s, s) ? "" : ", photo's own pixels"})` : "");
+    card.querySelector("h3 span").textContent = `${p.width * s}×${p.height * s}` + (s > 1 ? ` (${s}x)` : "");
+    // The one-click switch for the photo's decision: shown where the model is skipped, and where only this switch keeps it on.
+    const enh = card.querySelector(".enh"), short = s > 1 && manifest && photoShort();
+    enh.hidden = s === 1 || !manifest || short;
+    if (!enh.hidden) {
+      const on = $("force").checked;
+      enh.textContent = on ? "enhancing · use photo's own pixels" : "photo's own pixels · Enhance anyway";
+      enh.title = on ? "Every 2x and 4x crop of this photo goes through the restoration model. Click to resize from the photo instead."
+                     : "This photo has enough pixels, so its 2x and 4x crops are resized from it. Click to run the restoration model on all of them, for a photo that looks soft or compressed.";
+      enh.setAttribute("aria-pressed", String(on));
+    }
     for (const b of card.querySelectorAll(".scale button")) { b.setAttribute("aria-pressed", String(Number(b.dataset.scale) === s)); b.disabled = !manifest; }
     const b = drawPreview(card.querySelector("canvas"), p, name);
     const ul = card.querySelector("ul"); ul.replaceChildren();
@@ -671,7 +689,7 @@ function buildCards() {
       <header><h3 title="Show this crop on the source"><b></b><span></span></h3>
         <label class="row"><input type="checkbox" data-k="enabled"> on</label>
         <button class="dl">PNG</button></header>
-      <div class="scalebar"><span class="seg scale" role="group" aria-label="Export size"><button type="button" data-scale="1">1x</button><button type="button" data-scale="2">2x</button><button type="button" data-scale="4">4x</button></span>
+      <div class="scalebar"><span class="seg scale" role="group" aria-label="Export size"><button type="button" data-scale="1">1x</button><button type="button" data-scale="2">2x</button><button type="button" data-scale="4">4x</button></span><button class="enh quiet" type="button" hidden></button>
         <span class="prog" role="status" hidden><b><i></i></b><span></span><button class="cancel" type="button">Cancel</button></span></div>
       <canvas></canvas><span class="badge" hidden></span><ul></ul>
       <label class="alt" hidden>Alt text<textarea rows="2" placeholder="Describe what this crop shows"></textarea><code></code></label>
@@ -795,7 +813,8 @@ async function openFolder(name) {
     const kept = Object.values(m.variations || {}).find(v => v.scale > 1 && v.detail_strength != null);
     $("detail").value = Math.round((kept ? kept.detail_strength : DEFAULT_DETAIL) * 100); restoredCrops.clear();
     // a crop that had the pixels and was restored anyway was saved with "Force restore" on
-    $("force").checked = Object.values(m.variations || {}).some(v => v.scale > 1 && v.detail_strength != null && v.crop_box[2] - v.crop_box[0] >= v.width);
+    const big = Object.values(m.variations || {}).filter(v => v.scale > 1);
+    $("force").checked = big.some(v => v.detail_strength != null) && big.every(v => v.crop_box[2] - v.crop_box[0] >= v.width);
     document.body.classList.remove("empty");
     repin(); buildCards(); render();
     const n = Object.keys(pinned).length, total = Object.keys(m.variations || {}).length;
@@ -822,14 +841,14 @@ async function writeFile(dir, name, data) {
 }
 // The crop at `scale` times the preset's size. Mirror of render_crop in crop_presets.py.
 // At 2x and 4x the result is strength x (restoration model) + (1 - strength) x (plain resize);
-// the model is skipped when the crop already has the pixels (see needsModel) or strength is 0. It is
+// whether the model is used is the photo's decision (photoRestores); strength 0 is a plain resize. It is
 // given the crop as it is, or shrunk to the preset's 1x size if the crop is larger.
 // Canvases are emptied as soon as they are finished with.
 const restoredCrops = new Map();      // finished model crops, so a second export of the same thing is instant
 const modelInputSize = (cw, ch, p) => cw <= p.width ? [cw, ch] : [p.width, p.height];
 async function renderCrop(box, p, ext, scale = 1, strength = 0, onProgress = () => {}, signal = null) {
   const W = p.width * scale, H = p.height * scale, bw = box[2] - box[0], bh = box[3] - box[1];
-  const restored = strength > 0 && needsModel(bw, W, scale);
+  const restored = strength > 0 && needsModel(scale);
   const key = [box, W, H, strength, ext].join("|");
   if (restored && restoredCrops.has(key)) return { blob: restoredCrops.get(key), restored };
   const canvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h });
@@ -883,6 +902,7 @@ for (const b of $("scaleAll").children) b.onclick = () => {
 // stops after the tile it is on, nothing has been written yet, and finished crops stay in restoredCrops.
 let exportAbort = null;
 const CANCELLED = "Export cancelled. Nothing was written. Crops that had finished are kept, so the next export picks up from there.";
+document.addEventListener("click", e => { if (e.target.closest(".enh")) { $("force").checked = !$("force").checked; ensureStubs(); render(); } });
 document.addEventListener("click", e => { if (e.target.closest(".prog .cancel") && exportAbort) { exportAbort.abort(); status("Cancelling after this tile…"); } });
 async function exportAll(w) {
   const m = manifest, iw = img.naturalWidth, ih = img.naturalHeight;
@@ -901,9 +921,8 @@ async function exportAll(w) {
     const ext = v && v.file ? extOf(v.file) : defaultExt;
     const scale = mustRender ? scaleOf(name) : (v && v.scale) || 1;
     const size = { width: p ? p.width * scale : 0, height: p ? p.height * scale : 0 };
-    const l = crop ? Math.round(crop.x) : 0, t = crop ? Math.round(crop.y) : 0;
-    const box = crop && [l, t, Math.min(iw, l + Math.max(1, Math.round(crop.w))), Math.min(ih, t + Math.max(1, Math.round(crop.h)))];
-    plan.push({ name, p, crop, mustRender, ext, scale, size, box, detail: strength(), model: mustRender && needsModel(box[2] - box[0], size.width, scale) });
+    const box = crop && cropBox(name, p);
+    plan.push({ name, p, crop, mustRender, ext, scale, size, box, detail: strength(), model: mustRender && needsModel(scale) });
   }
   // 2. Render every changed crop into memory. This is the slow part at 2x and 4x, and the part that
   //    can be cancelled or fail, so it comes before the first write: a stop here leaves no files behind.

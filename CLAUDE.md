@@ -33,7 +33,7 @@ pip install -r requirements.txt
 ./crop_presets.py photo.jpg --scale 4            # every crop at 1, 2 or 4 times the preset size (--upscale = --scale 2)
 ./crop_presets.py photo.jpg --preset-scale hero=4,card=2   # per preset; the rest follow --scale
 ./crop_presets.py photo.jpg --scale 2 --detail-strength 0.4   # at 2x/4x: share of the restoration model, 0-1 (default 0.4)
-./crop_presets.py big.jpg --scale 2 --force-upscale   # run the model even on crops that already have the pixels
+./crop_presets.py big.jpg --scale 2 --force-upscale   # run the model even when every scaled crop already has the pixels
 ./crop_presets.py team.jpg --face 2              # several faces: frame the 2nd from the left (default: largest)
 ./crop_presets.py team.jpg --group               # frame every detected face together
 ./crop_presets.py team.jpg --group-auto          # same, ignoring faces under 60% of the tallest
@@ -140,18 +140,29 @@ output/
   the Natural / Max detail slider in the toolbar.
   - The file is the preset size times the scale. The manifest records that
     real size in `width` / `height` and `scale` on every entry;
-    `detail_strength` on crops the model applies to, and `upscaler`
+    `detail_strength` on 2x / 4x crops when the photo is restored, and `upscaler`
     (`"realesr-general-x4v3"`) when it ran. Entries without `scale` are 1x.
-  - 1x is the plain crop, as before. **At 2x and 4x the model runs only on
-    crops with fewer pixels than the file needs** (`needs_model` /
-    `needsModel`: crop width < target width). A crop that already has them is
-    resized straight from the photo, keeps its real detail and is instant; the
-    card says "photo's own pixels" and the entry has no `detail_strength`.
-    `--force-upscale` / "Force restore on sharp/large photos" (Advanced
-    drawer, off by default) runs the model on those too, for large photos
-    that are blurry or compressed. Detail strength 0 is always a plain resize.
-    An earlier version ran the model on everything; that made sharp photos
-    worse and was reverted on request.
+  - 1x is the plain crop, as before. **Whether the model is used at 2x and 4x
+    is one decision per photo** (`photo_restores` / `photoRestores`), never
+    crop by crop, so the scaled crops of one photo always look alike. It is
+    used on all of them if any has fewer pixels than its file needs (crop
+    width < target width), or when forced. If every scaled crop has the
+    pixels, all are resized straight from the photo: real detail kept,
+    instant, no `detail_strength` in the entry. Forcing is `--force-upscale`
+    in the CLI; in the dashboard it is one switch with two handles, the badge
+    on each such card ("photo's own pixels · Enhance anyway", which becomes
+    "enhancing · use photo's own pixels") and "Force restore on sharp/large
+    photos" in Advanced. Detail strength 0 is always a plain resize.
+    History: first the model ran on everything (sharp photos got worse), then
+    per crop (two crops of one photo could differ visibly). Do not go back to
+    a per-crop rule.
+  - The decision covers the crops of one run. The dashboard looks at every
+    enabled preset; a CLI run limited with `-p` looks only at those presets,
+    so it can decide differently from an earlier full run of the same photo.
+  - There is no sharpness measurement. A Laplacian-variance threshold was
+    considered and left out: it depends on resolution and subject, there were
+    no labelled photos to set it with, and a photo near the threshold could
+    be judged differently by the two implementations.
   - `DEFAULT_DETAIL` is 0.4 (was 0.7): faces stay closer to the photo.
   - Pipeline: (a) plain = the crop resized to the target; (b) the model's
     input = the crop as it is, or shrunk to the preset's 1x size when it is
@@ -264,8 +275,9 @@ point is `index.html`. Every push to `main` redeploys it.
 Run `python3 tests/test_parity.py` first. It covers framing, detection,
 naming and the summary files for a single portrait and a two-person photo,
 with and without Group Mode, plus 2x on every crop, mixed scales, detail
-strength 0 and 1, the high-resolution bypass and `--force-upscale` in Group
-Mode. It takes about three minutes, nearly all of it the browser running the model. It does not cover EXIF rotation, WebP/PNG
+strength 0 and 1, and in Group Mode the high-resolution bypass, the
+one-decision-per-photo rule and `--force-upscale`. It takes about four and a
+half minutes, nearly all of it the browser running the model. It does not cover EXIF rotation, WebP/PNG
 output, reopening a folder, or the folder-save path, so after touching the
 maths or the layout also check by hand:
 
@@ -316,9 +328,13 @@ maths or the layout also check by hand:
   threads on. If a photo is already open by then the reload is skipped and
   that visit stays single-threaded. The service worker's scope is this site's
   folder; it adds headers to this site's responses and nothing else.
-- The bypass compares pixel counts, not sharpness. A crop with enough pixels
-  that is blurry is left alone unless "Force restore" is ticked; nothing
-  detects blur.
+- The bypass compares pixel counts, not sharpness. A large photo that is
+  blurry is left alone until someone clicks "Enhance anyway"; nothing detects
+  blur.
+- The per-photo rule has a cost: one crop that lacks pixels (typically a 4x
+  `hero`) sends every other 2x / 4x crop of that photo through the model too,
+  including ones that had real detail to keep. Lower the detail strength or
+  put those crops at 1x if that matters.
 - The ONNX conversion was checked by its output, not number for number against
   PyTorch (see `vendor/realesrgan/README.txt`).
 - `--scale 2` / `4` need `onnxruntime` (in `requirements.txt`) when the model

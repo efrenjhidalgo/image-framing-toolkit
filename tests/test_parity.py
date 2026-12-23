@@ -57,9 +57,11 @@ CASES = {
     "detail-0": dict(image="astronaut", group=False, scale={"card": 4}, detail=0.0),
     "detail-100": dict(image="astronaut", group=False, scale={"testimonial": 4}, detail=1.0),
     # Group Mode on the large photo. testimonial's crop already has the pixels for 2x, so it is
-    # resized from the photo and the model is skipped; card at 4x has not, so the model runs.
-    "bypass-2x": dict(image="pair", group=True, scale={"testimonial": 2, "card": 4}),
-    # The same crop with --force-upscale / "Force restore": the model runs anyway.
+    # resized from the photo and the model is skipped.
+    "bypass-2x": dict(image="pair", group=True, scale={"testimonial": 2}),
+    # One decision per photo: card at 4x lacks pixels, so testimonial is restored with it.
+    "consistent": dict(image="pair", group=True, scale={"testimonial": 2, "card": 4}),
+    # The bypassed crop with --force-upscale / the card's "Enhance anyway": the model runs.
     "force-2x": dict(image="pair", group=True, scale={"testimonial": 2}, detail=0.5, force=True),
 }
 DEFAULT_DETAIL = 0.4
@@ -178,10 +180,10 @@ def browser_outputs(browser, server, image, group, cli_manifest, scale=1, detail
             page.click(f'.card[data-name="{name}"] .scale button[data-scale="{n}"]')
     elif scale != 1:                                             # the toolbar's "Set all"
         page.click(f'#scaleAll button[data-scale="{scale}"]')
-    if force:                                                    # Advanced > Force restore on sharp/large photos
-        page.click("#advBtn")
-        page.check("#force")
-        page.click("#advClose")
+    if force:                                                    # the card's one-click "Enhance anyway"
+        assert "Enhance anyway" in page.text_content(".card .enh:not([hidden])")
+        page.click(".card .enh:not([hidden])")
+        assert page.is_checked("#force")
     if detail != DEFAULT_DETAIL:                                 # the toolbar's Natural / Max detail slider
         page.eval_on_selector("#detail", "(el, v) => { el.value = v; el.dispatchEvent(new Event('input')); }", round(detail * 100))
     first = export_zip(page)
@@ -336,23 +338,23 @@ def scale_of(case, name):
     return case["scale"].get(name, 1) if isinstance(case["scale"], dict) else case["scale"]
 
 
-def test_model_runs_only_where_pixels_are_missing(case):
-    """At 2x and 4x the model runs on crops with fewer pixels than the file needs. A crop that has
-    them is resized from the photo, unless forced. Detail strength 0 never uses the model."""
+def test_model_use_is_one_decision_per_photo(case):
+    """At 2x and 4x the model is used on all such crops if any of them has fewer pixels than its
+    file needs, or when forced; otherwise on none. Detail strength 0 never uses the model."""
     for side in ("cli", "web"):
-        for name, v in manifest(case[side])["variations"].items():
-            crop_w = v["crop_box"][2] - v["crop_box"][0]
-            modelled = scale_of(case, name) > 1 and (case["force"] or crop_w < v["width"])
-            assert ("detail_strength" in v) == modelled, f"{side}: {name} (crop {crop_w}px for {v['width']}px) records {v.get('detail_strength')}"
+        crops = manifest(case[side])["variations"]
+        short = lambda v: v["crop_box"][2] - v["crop_box"][0] < v["width"]
+        photo = case["force"] or any(scale_of(case, n) > 1 and short(v) for n, v in crops.items())
+        for name, v in crops.items():
+            modelled = scale_of(case, name) > 1 and photo
+            assert ("detail_strength" in v) == modelled, f"{side}: {name} records {v.get('detail_strength')}"
             if modelled:
                 assert v["detail_strength"] == case["detail"], f"{side}: {name} records detail {v['detail_strength']}"
             assert (v.get("upscaler") == "realesr-general-x4v3") == (modelled and case["detail"] > 0), f"{side}: {name} upscaler is {v.get('upscaler')}"
-    if case["name"] in ("bypass-2x", "force-2x"):
-        v = manifest(case["cli"])["variations"]
-        assert v["testimonial"]["crop_box"][2] - v["testimonial"]["crop_box"][0] >= 1200, "expected a crop with enough pixels for 2x"
-        assert ("upscaler" in v["testimonial"]) == case["force"]
-        if case["name"] == "bypass-2x":
-            assert "upscaler" in v["card"], "card has too few pixels for 4x and must be restored"
+    if case["name"] in ("bypass-2x", "consistent", "force-2x"):
+        v = manifest(case["cli"])["variations"]["testimonial"]
+        assert v["crop_box"][2] - v["crop_box"][0] >= 1200, "expected a crop with enough pixels for 2x"
+        assert ("upscaler" in v) == (case["name"] != "bypass-2x")
 
 
 def test_detail_strength_changes_the_picture(results):

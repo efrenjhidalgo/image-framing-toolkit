@@ -157,20 +157,27 @@ Crops in one folder can have different sizes. On the command line:
 ./crop_presets.py photo.jpg --scale 2                    # every crop (--upscale means the same)
 ./crop_presets.py photo.jpg --preset-scale hero=4,card=2 # a size per preset
 ./crop_presets.py photo.jpg --scale 4 --detail-strength 0.6
-./crop_presets.py big.jpg --scale 2 --force-upscale       # restore even where the photo has the pixels
+./crop_presets.py big.jpg --scale 2 --force-upscale       # restore even when the photo has the pixels
 ```
 
-1x is the plain crop. At 2x and 4x, a crop that has fewer pixels than the
-file needs goes through a restoration model (Real-ESRGAN's
-`realesr-general-x4v3`, 4.9 MB, in `vendor/realesrgan/`) that removes blur,
-noise and JPEG blocks and redraws edges and texture.
+1x is the plain crop. At 2x and 4x a restoration model (Real-ESRGAN's
+`realesr-general-x4v3`, 4.9 MB, in `vendor/realesrgan/`) can remove blur,
+noise and JPEG blocks and redraw edges and texture.
 
-A crop that already has enough pixels skips the model: it is resized straight
-from your photo, keeps its real detail and exports at once. The card says
-"photo's own pixels" when that applies. If such a photo is blurry or heavily
-compressed and you want it cleaned anyway, tick **Force restore on
-sharp/large photos** under Advanced (`--force-upscale` on the command line).
-The app does not judge sharpness; it only counts pixels.
+Whether it is used is decided once per photo, so all the 2x and 4x crops of
+a photo look alike:
+
+- If any of them needs more pixels than the photo has, all of them go
+  through the model.
+- If the photo has enough pixels for all of them, none do. They are resized
+  straight from your photo, keep its real detail and export at once. Each
+  such card shows **photo's own pixels · Enhance anyway**.
+
+Click that badge when a large photo looks soft or heavily compressed: every
+2x and 4x crop of the photo is then restored. Click it again to go back.
+(The same switch is "Force restore on sharp/large photos" under Advanced,
+and `--force-upscale` on the command line.) The app does not judge
+sharpness; it only counts pixels, so that call is yours.
 
 The **Natural ↔ Max detail** slider (`--detail-strength`, default 40%) sets
 how much of the result is the model's and how much is a plain resize of your
@@ -271,7 +278,8 @@ It starts its own local server, opens the app in headless Chromium, and
 compares the two output folders for a single portrait (at 1x, at 2x, with a
 different size per crop, and at detail strength 0 and 1) and a two-person
 photo (framed alone, with Group Mode, with a crop large enough to skip the
-model, and with the model forced on it). It
+model, with a second crop that pulls it back in, and with the model forced
+on). It
 checks that:
 
 - both find the same faces, within 2px;
@@ -282,11 +290,11 @@ checks that:
   line for line (measured numbers inside warnings may differ in the last
   digit);
 - every file is exactly the preset size times its scale, the model ran on
-  exactly the 2x and 4x crops that lacked pixels or were forced (and not at
+  all 2x and 4x crops of a photo or on none, by the rule above (and not at
   detail strength 0), and the two tools'
   scaled crops differ by less than 3 brightness levels on average.
 
-It takes about three minutes, most of it the browser running the model. It does not test EXIF-rotated photos, WebP or PNG
+It takes about four and a half minutes, most of it the browser running the model. It does not test EXIF-rotated photos, WebP or PNG
 output, or saving straight to a folder.
 
 ## Licence
