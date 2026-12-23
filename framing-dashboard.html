@@ -239,14 +239,15 @@ const COPY_ZONE_X_RIGHT = [0.50, 0.95], COPY_ZONE_X_LEFT = [0.05, 0.50];
 const EYELINE_TOLERANCE = 0.04, DRIFT_TOLERANCE = 0.01;
 const ALT_SLUG_MAX = 60, PENDING = "pending-alt";
 const FRAMING_KEYS = ["width", "height", "eye_y", "target_x", "head_to_frame"];
-const SAFE_ZONES = ["none", "hero-copy", "eyeline-band", "circle-mask"];
+const SAFE_ZONES = ["none", "hero-copy", "eyeline-band"];
 
-const DEFAULTS = {"version":"1.0.0","presets":{
-  "hero":{"label":"Hero Banner","width":1920,"height":800,"eye_y":0.33,"target_x":0.25,"head_to_frame":0.32,"safe_zone":"hero-copy","enabled":true},
-  "tri-hero":{"label":"Tri-Hero Column","width":800,"height":1000,"eye_y":0.33,"target_x":0.50,"head_to_frame":0.26,"safe_zone":"eyeline-band","enabled":true},
-  "testimonial":{"label":"Testimonial Avatar","width":600,"height":600,"eye_y":0.38,"target_x":0.50,"head_to_frame":0.44,"safe_zone":"circle-mask","enabled":true},
-  "featured":{"label":"Featured Editorial","width":1200,"height":800,"eye_y":0.33,"target_x":0.33,"head_to_frame":0.30,"safe_zone":"none","enabled":true},
-  "card":{"label":"Grid Card","width":800,"height":600,"eye_y":0.33,"target_x":0.50,"head_to_frame":0.38,"safe_zone":"none","enabled":true}}};
+const DEFAULTS = {"version":"2.0.0","presets":{
+  "hero":{"label":"Hero","width":1920,"height":740,"eye_y":0.33,"target_x":0.25,"head_to_frame":0.32,"safe_zone":"hero-copy","enabled":true},
+  "trio-hero":{"label":"Trio Hero","width":640,"height":740,"eye_y":0.33,"target_x":0.5,"head_to_frame":0.28,"safe_zone":"eyeline-band","enabled":true},
+  "testimonial":{"label":"Testimonial","width":960,"height":1440,"eye_y":0.3,"target_x":0.5,"head_to_frame":0.24,"safe_zone":"none","enabled":true},
+  "featured":{"label":"Featured","width":370,"height":396,"eye_y":0.36,"target_x":0.5,"head_to_frame":0.4,"safe_zone":"none","enabled":true},
+  "faculty-headshot":{"label":"Faculty Headshot","width":400,"height":400,"eye_y":0.38,"target_x":0.5,"head_to_frame":0.44,"safe_zone":"none","enabled":true},
+  "featured-5050":{"label":"Featured 50/50","width":1080,"height":1080,"eye_y":0.36,"target_x":0.5,"head_to_frame":0.34,"safe_zone":"none","enabled":true}}};
 
 let config = structuredClone(DEFAULTS);
 let img = null, imgName = "photo.jpg", head = null, selected = null;
@@ -381,11 +382,6 @@ function checkSafeZone(p, achieved, head, left, top, cw, ch) {
   } else if (zone === "eyeline-band") {
     if (Math.abs(achieved.eye_y - p.eye_y) > EYELINE_TOLERANCE)
       return ["safe zone: eyes fall outside the shared eyeline band"];
-  } else if (zone === "circle-mask") {
-    const r = Math.min(p.width, p.height) / 2;
-    for (const nx of [hx0, hx1]) for (const ny of [hy0, hy1])
-      if (((nx - 0.5) * p.width) ** 2 + ((ny - 0.5) * p.height) ** 2 > r * r)
-        return ["safe zone: head is clipped by the circle mask"];
   }
   return [];
 }
@@ -612,10 +608,6 @@ function drawPreview(canvas, p, name) {
     } else if (zone === "eyeline-band") {
       c.fillStyle = "rgba(255,92,138,.22)";
       c.fillRect(0, (p.eye_y - EYELINE_TOLERANCE) * h, w, 2 * EYELINE_TOLERANCE * h);
-    } else if (zone === "circle-mask") {
-      c.fillStyle = "rgba(0,0,0,.6)";
-      c.beginPath(); c.rect(0, 0, w, h);
-      c.arc(w / 2, h / 2, Math.min(w, h) / 2, 0, Math.PI * 2); c.fill("evenodd");
     }
     c.lineWidth = 1; c.setLineDash([4, 4]);
     c.strokeStyle = css("--eye");

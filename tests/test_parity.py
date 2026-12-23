@@ -40,7 +40,7 @@ SCORE_TOL = 0.05
 # Alt text chosen to stress slugify(): accents, punctuation, an apostrophe, and more than 60 characters.
 ALT_TEXT = {
     "hero": "Astronaut in an orange flight suit, smiling — NASA portrait (1990s) with a model shuttle behind her",
-    "card": "Café déjà-vu: l'astronaute & the U.S. flag!",
+    "featured": "Café déjà-vu: l'astronaute & the U.S. flag!",
 }
 # The only field one side writes and the other does not: it marks crops encoded by the browser.
 DASHBOARD_ONLY_KEYS = {"rendered_by"}
@@ -54,15 +54,15 @@ CASES = {
     # A different size per crop: hero 4x, testimonial 2x, the rest 1x.
     "mixed-scales": dict(image="astronaut", group=False, scale={"hero": 4, "testimonial": 2}),
     # Detail strength at both ends: 0 is a plain resize (no model), 1 is the model alone.
-    "detail-0": dict(image="astronaut", group=False, scale={"card": 4}, detail=0.0),
+    "detail-0": dict(image="astronaut", group=False, scale={"faculty-headshot": 4}, detail=0.0),
     "detail-100": dict(image="astronaut", group=False, scale={"testimonial": 4}, detail=1.0),
-    # Group Mode on the large photo. testimonial's crop already has the pixels for 2x, so it is
+    # Group Mode on the large photo. faculty-headshot's crop already has the pixels for 2x, so it is
     # resized from the photo and the model is skipped.
-    "bypass-2x": dict(image="pair", group=True, scale={"testimonial": 2}),
-    # One decision per photo: card at 4x lacks pixels, so testimonial is restored with it.
-    "consistent": dict(image="pair", group=True, scale={"testimonial": 2, "card": 4}),
+    "bypass-2x": dict(image="pair", group=True, scale={"faculty-headshot": 2}),
+    # One decision per photo: featured-5050 at 4x lacks pixels, so faculty-headshot is restored with it.
+    "consistent": dict(image="pair", group=True, scale={"faculty-headshot": 2, "featured-5050": 4}),
     # The bypassed crop with --force-upscale / the card's "Enhance anyway": the model runs.
-    "force-2x": dict(image="pair", group=True, scale={"testimonial": 2}, detail=0.5, force=True),
+    "force-2x": dict(image="pair", group=True, scale={"faculty-headshot": 2}, detail=0.5, force=True),
 }
 DEFAULT_DETAIL = 0.4
 # At 2x and 4x both sides run the same model on the same tiles, then resize, mix and encode with
@@ -352,18 +352,18 @@ def test_model_use_is_one_decision_per_photo(case):
                 assert v["detail_strength"] == case["detail"], f"{side}: {name} records detail {v['detail_strength']}"
             assert (v.get("upscaler") == "realesr-general-x4v3") == (modelled and case["detail"] > 0), f"{side}: {name} upscaler is {v.get('upscaler')}"
     if case["name"] in ("bypass-2x", "consistent", "force-2x"):
-        v = manifest(case["cli"])["variations"]["testimonial"]
-        assert v["crop_box"][2] - v["crop_box"][0] >= 1200, "expected a crop with enough pixels for 2x"
+        v = manifest(case["cli"])["variations"]["faculty-headshot"]
+        assert v["crop_box"][2] - v["crop_box"][0] >= 800, "expected a crop with enough pixels for 2x"
         assert ("upscaler" in v) == (case["name"] != "bypass-2x")
 
 
 def test_detail_strength_changes_the_picture(results):
     """0 must be the plain resize, 1 the model alone, and they must not be the same image."""
     plain, full = results["detail-0"]["cli"], results["detail-100"]["cli"]
-    assert "upscaler" not in manifest(plain)["variations"]["card"]
+    assert "upscaler" not in manifest(plain)["variations"]["faculty-headshot"]
     with Image.open(io.BytesIO(full[manifest(full)["variations"]["testimonial"]["file"]])) as model_only, \
             Image.open(io.BytesIO(results["mixed-scales"]["cli"][manifest(results["mixed-scales"]["cli"])["variations"]["testimonial"]["file"]])) as blended:
-        diff = ImageChops.difference(model_only.convert("RGB").resize((600, 600)), blended.convert("RGB").resize((600, 600)))
+        diff = ImageChops.difference(model_only.convert("RGB").resize((480, 720)), blended.convert("RGB").resize((480, 720)))
         assert sum(ImageStat.Stat(diff).mean) / 3 > 0.3, "detail 1.0 and 0.7 gave the same testimonial crop"
 
 
@@ -371,13 +371,19 @@ def test_upscaled_crops_look_the_same(case):
     if case["scale"] == 1:
         pytest.skip("not an upscaled case")
     a, b = case["cli"], case["web"]
+    compared = 0
     for name, v in manifest(a)["variations"].items():
-        if scale_of(case, name) == 1:
+        other = manifest(b)["variations"][name]
+        # The two tools may place a box 1px apart (checked elsewhere). Those are two different
+        # crops, so their pixels say nothing about rendering; compare only identical boxes.
+        if scale_of(case, name) == 1 or v["crop_box"] != other["crop_box"]:
             continue
-        with Image.open(io.BytesIO(a[v["file"]])) as x, Image.open(io.BytesIO(b[manifest(b)["variations"][name]["file"]])) as y:
+        with Image.open(io.BytesIO(a[v["file"]])) as x, Image.open(io.BytesIO(b[other["file"]])) as y:
             diff = ImageChops.difference(x.convert("RGB"), y.convert("RGB"))
             mean = sum(ImageStat.Stat(diff).mean) / 3
         assert mean <= UPSCALED_PIXEL_TOL, f"{name}: CLI and browser crops differ by {mean:.2f} levels on average"
+        compared += 1
+    assert compared, "no scaled crop had the same box in both tools, so nothing was compared"
 
 
 if __name__ == "__main__":

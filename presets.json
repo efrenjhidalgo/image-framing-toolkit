@@ -1,53 +1,63 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "presets": {
     "hero": {
-      "label": "Hero Banner",
+      "label": "Hero",
       "width": 1920,
-      "height": 800,
+      "height": 740,
       "eye_y": 0.33,
       "target_x": 0.25,
       "head_to_frame": 0.32,
       "safe_zone": "hero-copy",
       "enabled": true
     },
-    "tri-hero": {
-      "label": "Tri-Hero Column",
-      "width": 800,
-      "height": 1000,
+    "trio-hero": {
+      "label": "Trio Hero",
+      "width": 640,
+      "height": 740,
       "eye_y": 0.33,
-      "target_x": 0.50,
-      "head_to_frame": 0.26,
+      "target_x": 0.5,
+      "head_to_frame": 0.28,
       "safe_zone": "eyeline-band",
       "enabled": true
     },
     "testimonial": {
-      "label": "Testimonial Avatar",
-      "width": 600,
-      "height": 600,
-      "eye_y": 0.38,
-      "target_x": 0.50,
-      "head_to_frame": 0.44,
-      "safe_zone": "circle-mask",
-      "enabled": true
-    },
-    "featured": {
-      "label": "Featured Editorial",
-      "width": 1200,
-      "height": 800,
-      "eye_y": 0.33,
-      "target_x": 0.33,
-      "head_to_frame": 0.30,
+      "label": "Testimonial",
+      "width": 960,
+      "height": 1440,
+      "eye_y": 0.3,
+      "target_x": 0.5,
+      "head_to_frame": 0.24,
       "safe_zone": "none",
       "enabled": true
     },
-    "card": {
-      "label": "Grid Card",
-      "width": 800,
-      "height": 600,
-      "eye_y": 0.33,
-      "target_x": 0.50,
-      "head_to_frame": 0.38,
+    "featured": {
+      "label": "Featured",
+      "width": 370,
+      "height": 396,
+      "eye_y": 0.36,
+      "target_x": 0.5,
+      "head_to_frame": 0.4,
+      "safe_zone": "none",
+      "enabled": true
+    },
+    "faculty-headshot": {
+      "label": "Faculty Headshot",
+      "width": 400,
+      "height": 400,
+      "eye_y": 0.38,
+      "target_x": 0.5,
+      "head_to_frame": 0.44,
+      "safe_zone": "none",
+      "enabled": true
+    },
+    "featured-5050": {
+      "label": "Featured 50/50",
+      "width": 1080,
+      "height": 1080,
+      "eye_y": 0.36,
+      "target_x": 0.5,
+      "head_to_frame": 0.34,
       "safe_zone": "none",
       "enabled": true
     }

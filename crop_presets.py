@@ -21,7 +21,7 @@ Each image gets its own folder:
 
 Examples:
   ./crop_presets.py photo.jpg
-  ./crop_presets.py shots/*.jpg -p hero -p card --format webp
+  ./crop_presets.py shots/*.jpg -p hero -p featured --format webp
   ./crop_presets.py team.jpg --face 2              # 2nd face from the left
   ./crop_presets.py team.jpg --group               # frame everyone together
   ./crop_presets.py photo.jpg --head 812,140,610,372   # cx,top,chin[,eye_y]
@@ -55,7 +55,7 @@ CROWN_FROM_EYES = 1.0     # crown sits this many eye-to-chin distances above the
 DETECT_SIDES = (640, 1280, 320)    # longest side tried, in order, until a face is found
 SCORE_THRESHOLD = 0.7
 AUTO_GROUP_MIN = 0.6      # --group-auto keeps faces at least this tall relative to the tallest
-SAFE_ZONES = ("none", "hero-copy", "eyeline-band", "circle-mask")
+SAFE_ZONES = ("none", "hero-copy", "eyeline-band")
 REQUIRED = ("width", "height", "eye_y", "target_x", "head_to_frame")
 MANIFEST = "alt-text.json"
 HERE = Path(__file__).resolve().parent
@@ -262,13 +262,6 @@ def check_safe_zone(preset, achieved, head, left, top, cw, ch) -> list[str]:
     elif zone == "eyeline-band":
         if abs(achieved["eye_y"] - preset["eye_y"]) > EYELINE_TOLERANCE:
             return ["safe zone: eyes fall outside the shared eyeline band"]
-    elif zone == "circle-mask":
-        w, h = preset["width"], preset["height"]
-        radius = min(w, h) / 2
-        for nx in (hx0, hx1):
-            for ny in (hy0, hy1):
-                if ((nx - 0.5) * w) ** 2 + ((ny - 0.5) * h) ** 2 > radius ** 2:
-                    return ["safe zone: head is clipped by the circle mask"]
     return []
 
 
@@ -747,7 +740,7 @@ def main() -> int:
                          "the restoration model runs on all of them if any has fewer pixels than that")
     ap.add_argument("--upscale", action="store_true", help="same as --scale 2")
     ap.add_argument("--preset-scale", action="append", metavar="NAME=N[,NAME=N...]",
-                    help="scale for single presets, overriding --scale: e.g. hero=4,card=2")
+                    help="scale for single presets, overriding --scale: e.g. hero=4,featured=2")
     ap.add_argument("--detail-strength", type=float, default=DEFAULT_DETAIL, metavar="0.0-1.0",
                     help="at 2x and 4x, how much of the result comes from the restoration model: "
                          f"0 is a plain resize, 1 is the model alone (default {DEFAULT_DETAIL})")

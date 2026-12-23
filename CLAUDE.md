@@ -28,10 +28,10 @@ size are consistent across a site.
 pip install -r requirements.txt
 ./crop_presets.py --list                         # show presets
 ./crop_presets.py photo.jpg                      # all enabled presets -> output/photo/
-./crop_presets.py photo.jpg -p hero -p card      # selected presets
+./crop_presets.py photo.jpg -p hero -p featured      # selected presets
 ./crop_presets.py photo.jpg --format webp        # jpg | png | webp
 ./crop_presets.py photo.jpg --scale 4            # every crop at 1, 2 or 4 times the preset size (--upscale = --scale 2)
-./crop_presets.py photo.jpg --preset-scale hero=4,card=2   # per preset; the rest follow --scale
+./crop_presets.py photo.jpg --preset-scale hero=4,featured=2   # per preset; the rest follow --scale
 ./crop_presets.py photo.jpg --scale 2 --detail-strength 0.4   # at 2x/4x: share of the restoration model, 0-1 (default 0.4)
 ./crop_presets.py big.jpg --scale 2 --force-upscale   # run the model even when every scaled crop already has the pixels
 ./crop_presets.py team.jpg --face 2              # several faces: frame the 2nd from the left (default: largest)
@@ -110,11 +110,18 @@ output/
     (x 0.50-0.95 or 0.05-0.50, y 0.15-0.85). Warns if the head overlaps it.
   - `eyeline-band`: horizontal band of ±0.04 around `eye_y`. Warns if the eyes
     land outside it.
-  - `circle-mask`: inscribed circle (`border-radius: 50%`) for 1:1 avatars.
-    Warns if the head box is clipped by it.
   - `none`.
 - `enabled`: `false` skips the preset unless it is named with `-p`.
 - `label`: display name.
+
+The six presets are the site's components (version 2.0.0): `hero` 1920x740,
+`trio-hero` 640x740, `testimonial` 960x1440, `featured` 370x396,
+`faculty-headshot` 400x400, `featured-5050` 1080x1080. The sizes were given by
+the site owner. `hero` ("100% x 740") and `trio-hero` ("33% x 740") had no
+pixel width; 1920 and 640 assume a 1920px-wide layout. The framing values
+(`eye_y`, `target_x`, `head_to_frame`) were chosen here, not specified, and
+have not been reviewed against the real components. There is no circular
+avatar check any more: the `circle-mask` safe zone was removed on request.
 
 ## Rules for changes
 
@@ -276,8 +283,8 @@ Run `python3 tests/test_parity.py` first. It covers framing, detection,
 naming and the summary files for a single portrait and a two-person photo,
 with and without Group Mode, plus 2x on every crop, mixed scales, detail
 strength 0 and 1, and in Group Mode the high-resolution bypass, the
-one-decision-per-photo rule and `--force-upscale`. It takes about four and a
-half minutes, nearly all of it the browser running the model. It does not cover EXIF rotation, WebP/PNG
+one-decision-per-photo rule and `--force-upscale`. It takes about six
+minutes, nearly all of it the browser running the model. It does not cover EXIF rotation, WebP/PNG
 output, reopening a folder, or the folder-save path, so after touching the
 maths or the layout also check by hand:
 
@@ -301,7 +308,7 @@ maths or the layout also check by hand:
   as well, but this toolkit has only been run on 4.x.
 - Group framing only knows about faces. It does not see bodies, so a tall
   standing person next to seated ones is framed by head position alone.
-- A wide group rarely fits `testimonial` (circle) or `tri-hero` (portrait);
+- A wide group rarely fits `testimonial` or `trio-hero` (both portrait);
   expect warnings there.
 - The crown is estimated as one eye-to-chin distance above the eyes
   (`CROWN_FROM_EYES`). Tall hair and hats sit above that; use `--head`.
@@ -320,8 +327,8 @@ maths or the layout also check by hand:
   person. The default of 0.4 is a compromise, not a guarantee. With
   "Force restore" on a sharp, large photo the result is worse than the plain
   resize, because the model only ever sees the crop at the preset's 1x size.
-- It is still slow in the browser. With 4 threads a full set of five crops
-  at 4x from a 1920x1080 photo took 125 seconds in headless Chromium (406 s
+- It is still slow in the browser. With 4 threads a full set of the five earlier
+  presets at 4x from a 1920x1080 photo took 125 seconds in headless Chromium (406 s
   single-threaded; the CLI takes 36 s). Single-threaded it is about one
   second per tile. Cancel stops it between tiles.
 - The first visit reloads the page once, about half a second in, to switch
@@ -339,7 +346,7 @@ maths or the layout also check by hand:
   PyTorch (see `vendor/realesrgan/README.txt`).
 - `--scale 2` / `4` need `onnxruntime` (in `requirements.txt`) when the model
   has to run; the rest of the CLI runs without it.
-- A 4x `hero` is 7680x3200 (24.6 megapixels); iOS Safari limits a canvas to
-  about 16.7 megapixels, so that export is expected to fail there with a
+- A 4x `hero` is 7680x2960 (22.7 megapixels) and a 4x `testimonial` 3840x5760 (22.1); iOS Safari limits a canvas to
+  about 16.7 megapixels, so those exports are expected to fail there with a
   message. Not tested on a real device.
 - The CLI peaks at about 670 MB for a full 4x set; the browser's JS heap reached 130 MB, since finished crops are held until all are rendered.

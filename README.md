@@ -6,7 +6,7 @@ and head size line up across a website.
 **Use it now: <https://efrenjhidalgo.github.io/image-framing-toolkit/>**
 
 You give it a photo. It finds the face, then writes one crop per component
-(hero banner, grid card, avatar and so on), each framed to the rules in
+(hero banner, headshot, testimonial and so on), each framed to the rules in
 `presets.json`.
 
 There are two ways to use it:
@@ -22,7 +22,7 @@ Both produce the same folder of files.
 Open <https://efrenjhidalgo.github.io/image-framing-toolkit/>, then:
 
 1. **Open photo**, or drop a photo on the page. Faces are found automatically.
-2. Check the five previews. Each lists any framing target it could not meet.
+2. Check the six previews. Each lists any framing target it could not meet.
 3. Fix the framing if needed: drag from the crown of the head to the chin to
    re-mark it, click on the eyes to set the eye line, click another person's
    eyes to choose them, or turn on **Group Mode** to frame everyone.
@@ -74,11 +74,13 @@ output/
   index.json
   photo/
     original.jpg                                  untouched copy of your photo
-    photo__hero__1920x800__pending-alt.jpg
-    photo__tri-hero__800x1000__pending-alt.jpg
-    photo__testimonial__600x600__pending-alt.jpg
-    photo__featured__1200x800__pending-alt.jpg
-    photo__card__800x600__pending-alt.jpg
+    photo__hero__1920x740__pending-alt.jpg
+    photo__trio-hero__640x740__pending-alt.jpg
+    photo__testimonial__960x1440__pending-alt.jpg
+    photo__featured__370x396__pending-alt.jpg
+    photo__faculty-headshot__400x400__pending-alt.jpg
+    photo__featured-5050__1080x1080__pending-alt.jpg
+
     alt-text.json                                 crop boxes and alt text
     README.md                                     summary table
 ```
@@ -89,10 +91,10 @@ targets, and says why.
 ### Useful options
 
 ```bash
-./crop_presets.py photo.jpg -p hero -p card      # only these presets
+./crop_presets.py photo.jpg -p hero -p featured      # only these presets
 ./crop_presets.py photo.jpg --format webp        # jpg, png or webp
 ./crop_presets.py photo.jpg --scale 2            # every crop at 2x or 4x the size (see below)
-./crop_presets.py photo.jpg --preset-scale hero=4,card=2   # a size per preset
+./crop_presets.py photo.jpg --preset-scale hero=4,featured=2   # a size per preset
 ./crop_presets.py photo.jpg --dry-run            # show the boxes, write nothing
 ./crop_presets.py photo.jpg --debug              # also save debug.jpg with faces and boxes drawn
 ./crop_presets.py team.jpg --face 2              # several faces: use the 2nd from the left
@@ -121,7 +123,7 @@ presets. That is the tool telling you the photo does not fit, not a bug.
 Each crop's file name ends with its alt text, shortened:
 
 ```
-photo__card__800x600__maria-okafor-head-of-design-at-her-desk.jpg
+photo__featured__370x396__maria-okafor-head-of-design-at-her-desk.jpg
 ```
 
 Until alt text exists the name ends in `pending-alt`. To add it, edit
@@ -150,12 +152,12 @@ If a later run crops a photo differently, its old alt text is kept as
 
 Every crop card has a **1x | 2x | 4x** switch, and the toolbar's **Set all**
 changes every card at once. The card shows the size that will be written:
-`hero` is 1920x800, 3840x1600 or 7680x3200, and the file name says the same.
+`hero` is 1920x740, 3840x1480 or 7680x2960, and the file name says the same.
 Crops in one folder can have different sizes. On the command line:
 
 ```bash
 ./crop_presets.py photo.jpg --scale 2                    # every crop (--upscale means the same)
-./crop_presets.py photo.jpg --preset-scale hero=4,card=2 # a size per preset
+./crop_presets.py photo.jpg --preset-scale hero=4,featured=2 # a size per preset
 ./crop_presets.py photo.jpg --scale 4 --detail-strength 0.6
 ./crop_presets.py big.jpg --scale 2 --force-upscale       # restore even when the photo has the pixels
 ```
@@ -197,7 +199,7 @@ Things to know before relying on it:
 - **It takes a while in the browser.** A card shows `tile 12 of 80` and a
   **Cancel** button while it works. Cancel stops after the current tile and
   writes nothing; crops that had finished are kept, so exporting again picks
-  up from there. With four processor cores, all five crops of a 1920x1080
+  up from there. With four processor cores, all five crops (of the earlier, similar-sized presets) of a 1920x1080
   photo at 4x took about two minutes (the command line: 36 seconds), and
   five crops of a small photo 14 seconds.
 - **The page reloads once on your first visit.** That switches on the use of
@@ -216,7 +218,7 @@ Things to know before relying on it:
   from it, to within one brightness level. The files still differ slightly,
   because resizing, mixing and encoding are done by Pillow in one and the
   browser in the other.
-- Very large images (a 4x `hero` is 24.6 megapixels) may not export on phones.
+- Very large images (a 4x `hero` is 22.7 megapixels) may not export on phones.
 
 ## Hosting
 
@@ -245,7 +247,7 @@ Each entry in `presets.json` describes one component:
 | `eye_y` | Where the eye line sits, as a fraction of the height from the top. |
 | `target_x` | Where the head centre sits, as a fraction of the width from the left. |
 | `head_to_frame` | Head height, crown to chin, divided by frame height. |
-| `safe_zone` | Extra check: `hero-copy` (keep the head out of the text area), `eyeline-band` (eyes within a shared band), `circle-mask` (head inside a circular avatar), or `none`. |
+| `safe_zone` | Extra check: `hero-copy` (keep the head out of the text area), `eyeline-band` (eyes within a shared band), or `none`. |
 | `enabled` | Set to `false` to skip the preset by default. |
 
 ## Limits
@@ -294,7 +296,7 @@ checks that:
   detail strength 0), and the two tools'
   scaled crops differ by less than 3 brightness levels on average.
 
-It takes about four and a half minutes, most of it the browser running the model. It does not test EXIF-rotated photos, WebP or PNG
+It takes about six minutes, most of it the browser running the model. It does not test EXIF-rotated photos, WebP or PNG
 output, or saving straight to a folder.
 
 ## Licence

@@ -1,12 +1,12 @@
 ---
 name: alt-text-sync
-description: Write and keep in sync the alt text for every image variation produced by crop_presets.py. Use after cropping images, when an output/<slug>/alt-text.json has pending or stale entries, when asked to write, audit or fix alt text for hero, tri-hero, testimonial, featured or card images, or when markup references a variation file with missing or stale alt text.
+description: Write and keep in sync the alt text for every image variation produced by crop_presets.py. Use after cropping images, when an output/<slug>/alt-text.json has pending or stale entries, when asked to write, audit or fix alt text for hero, trio-hero, testimonial, featured, faculty-headshot or featured-5050 images, or when markup references a variation file with missing or stale alt text.
 ---
 
 # Alt text sync
 
 One source photo becomes several variations, and each shows a different amount
-of the scene. A testimonial avatar is a face; the hero banner of the same photo
+of the scene. A faculty headshot is a face; the hero banner of the same photo
 may show a room. Alt text that is right for one is wrong for the other. This
 skill writes one alt text per variation, lets the CLI rename the files to
 match, and makes the markup agree.
@@ -100,10 +100,11 @@ pass the same `-o` to `--sync`.
 
   | Component | What to describe |
   |---|---|
-  | `testimonial` | Name and role only. The face is all that is visible. |
-  | `card` | Person plus one detail of setting or action. |
-  | `tri-hero` | Person plus posture or what they are doing; the column shows more of the body. |
-  | `featured` | Person, action and setting. |
+  | `faculty-headshot` | Name and role only. The face is all that is visible. |
+  | `featured` | Person plus one detail of setting or action. The image is small. |
+  | `featured-5050` | Person, action and setting. |
+  | `trio-hero` | Person plus posture or what they are doing; the column shows more of the body. |
+  | `testimonial` | Person, posture and setting; the tall frame shows most of the body. |
   | `hero` | Person and the wider scene. Do not repeat the headline that sits over the image. |
 
   For components not listed, judge from `framing.head_to_frame`: the larger
