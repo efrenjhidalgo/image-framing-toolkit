@@ -63,6 +63,7 @@ DEFAULT_MODEL = HERE / "models" / "yunet_n_640_640.onnx"
 UPSCALE_MODEL = HERE / "vendor" / "fsrcnn" / "FSRCNN_x2.onnx"
 UPSCALER = "fsrcnn-x2"
 UPSCALE_TILE, UPSCALE_PAD = 256, 8   # keep in sync with TILE / PAD in upscale.js
+SCALES = (1, 2, 4)
 
 
 # ---- names ------------------------------------------------------------------
@@ -389,6 +390,43 @@ def upscale_2x(img: Image.Image) -> Image.Image:
     return Image.fromarray(data, "RGB" if alpha is None else "RGBA")
 
 
+def upscale_passes(crop_w: int, target_w: int, scale: int) -> int:
+    """How many times the x2 model runs. Mirror of upscalePasses in the dashboard."""
+    if scale == 1 or crop_w >= target_w:
+        return 0                      # enough pixels already: a plain resize
+    return 2 if scale == 4 and 2 * crop_w < target_w else 1
+
+
+def render_crop(img: Image.Image, box, out_w: int, out_h: int, passes: int) -> Image.Image:
+    """The crop at out_w x out_h, as renderCrop does in the dashboard."""
+    crop = img.crop(box)
+    for i in range(passes):
+        # Before a second pass, shrink its input to half the target if it would overshoot,
+        # so nothing larger than the final image is ever held.
+        if i == 1 and crop.width * 2 > out_w:
+            crop = crop.resize((out_w // 2, out_h // 2), Image.Resampling.LANCZOS)
+        crop = upscale_2x(crop)
+    return crop.resize((out_w, out_h), Image.Resampling.LANCZOS)
+
+
+def parse_scales(args, presets: dict, ap) -> dict:
+    """{preset name: 1 | 2 | 4} from --scale, --upscale and --preset-scale."""
+    if args.upscale and args.scale not in (None, 2):
+        ap.error("--upscale means --scale 2; it cannot be combined with another --scale")
+    scales = dict.fromkeys(presets, args.scale or (2 if args.upscale else 1))
+    for item in ",".join(args.preset_scale or []).split(","):
+        if not item.strip():
+            continue
+        name, _, value = item.partition("=")
+        name = name.strip()
+        if name not in presets:
+            ap.error(f"--preset-scale: unknown preset '{name}'. Presets: {', '.join(presets)}")
+        if value.strip() not in ("1", "2", "4"):
+            ap.error(f"--preset-scale: '{item.strip()}' must be NAME=1, NAME=2 or NAME=4")
+        scales[name] = int(value)
+    return scales
+
+
 def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
@@ -511,17 +549,17 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
         alt, previous = (prev.get("alt_text") or "").strip(), prev.get("previous_alt_text")
         if alt and prev.get("crop_box") != box:          # re-framed: old alt text is stale
             alt, previous = "", alt
-        # --upscale: the file is twice the preset's size. The model runs only when the crop
-        # has fewer pixels than that; a large enough source is simply resized.
-        scale = 2 if args.upscale else 1
+        # The file is `scale` times the preset's size. The x2 model runs only as often as the
+        # crop's own pixels require; a large enough source is simply resized.
+        scale = args.scales[name]
         out_w, out_h = p["width"] * scale, p["height"] * scale
-        use_model = scale == 2 and box[2] - box[0] < out_w
+        passes = upscale_passes(box[2] - box[0], out_w, scale)
         v = {
             "label": p.get("label", name),
             "file": variation_filename(slug, name, out_w, out_h, alt, ext),
             "width": out_w, "height": out_h,
-            **({"scale": 2} if scale == 2 else {}),
-            **({"upscaler": UPSCALER} if use_model else {}),
+            "scale": scale,
+            **({"upscaler": UPSCALER, "upscale_passes": passes} if passes else {}),
             "crop_box": box,
             "framing": {k: p[k] for k in ("eye_y", "target_x", "head_to_frame")},
             "safe_zone": p.get("safe_zone", "none"),
@@ -539,14 +577,11 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
             stale_file = prev.get("file")
             if stale_file and stale_file != v["file"]:
                 (folder / stale_file).unlink(missing_ok=True)
-            crop = img.crop(res["box"])
-            if use_model:
-                crop = upscale_2x(crop)
-            crop = crop.resize((out_w, out_h), Image.Resampling.LANCZOS)
-            save_image(crop, folder / v["file"], args.quality)
+            save_image(render_crop(img, res["box"], out_w, out_h, passes), folder / v["file"], args.quality)
         l, t, r, b = res["box"]
         print(f"  {name:<12} {out_w}x{out_h:<5} box=({l},{t})-({r},{b})  "
-              f"{v['file']}  [alt: {v['alt_status']}]")
+              f"{v['file']}  [alt: {v['alt_status']}]"
+              + (f"  [model x{passes}]" if passes else ""))
         for w in res["warnings"]:
             warned = True
             print(f"    ! {w}")
@@ -667,9 +702,12 @@ def main() -> int:
     ap.add_argument("--format", choices=("jpg", "png", "webp"),
                     help="output format (default: same as source)")
     ap.add_argument("--quality", type=int, default=88, help="JPEG/WebP quality (default 88)")
-    ap.add_argument("--upscale", action="store_true",
-                    help="write every crop at twice the preset's size, sharpening with the "
-                         "FSRCNN model where the source has too few pixels")
+    ap.add_argument("--scale", type=int, choices=SCALES, metavar="{1,2,4}",
+                    help="write every crop at 1, 2 or 4 times the preset's size (default 1). The "
+                         "FSRCNN x2 model runs once or twice where the source has too few pixels")
+    ap.add_argument("--upscale", action="store_true", help="same as --scale 2")
+    ap.add_argument("--preset-scale", action="append", metavar="NAME=N[,NAME=N...]",
+                    help="scale for single presets, overriding --scale: e.g. hero=4,card=2")
     ap.add_argument("--sync", action="store_true",
                     help="rename files to match alt_text in each alt-text.json, "
                          "rebuild README.md files and index.json")
@@ -689,6 +727,7 @@ def main() -> int:
 
     config = load_presets(args.config)
     presets = config["presets"]
+    args.scales = parse_scales(args, presets, ap)
 
     if args.list:
         for name, p in presets.items():

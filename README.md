@@ -90,7 +90,8 @@ targets, and says why.
 ```bash
 ./crop_presets.py photo.jpg -p hero -p card      # only these presets
 ./crop_presets.py photo.jpg --format webp        # jpg, png or webp
-./crop_presets.py photo.jpg --upscale            # every crop at twice the size (see below)
+./crop_presets.py photo.jpg --scale 2            # every crop at 2x or 4x the size (see below)
+./crop_presets.py photo.jpg --preset-scale hero=4,card=2   # a size per preset
 ./crop_presets.py photo.jpg --dry-run            # show the boxes, write nothing
 ./crop_presets.py photo.jpg --debug              # also save debug.jpg with faces and boxes drawn
 ./crop_presets.py team.jpg --face 2              # several faces: use the 2nd from the left
@@ -144,27 +145,34 @@ If a later run crops a photo differently, its old alt text is kept as
   for the command-line tool.
 - The **Format** menu chooses JPG, WebP or PNG for a new photo.
 
-## Upscale 2x
+## Export at 2x or 4x
 
-Tick **Upscale 2x** in the app's toolbar, or pass `--upscale` on the command
-line, and every crop is written at twice its preset size: `hero` becomes
-3840x1600, and the file name says so. It is off by default.
+Every crop card has a **1x | 2x | 4x** switch, and the toolbar's **Set all**
+changes every card at once. On the command line use `--scale 2` or `--scale 4`
+for all crops (`--upscale` still means `--scale 2`), and
+`--preset-scale hero=4,card=2` to pick sizes per preset. The card shows the
+size that will be written: `hero` is 1920x800, 3840x1600 or 7680x3200, and the
+file name says the same. Crops in one folder can have different sizes.
 
-- When the photo already has enough pixels for the doubled size, the crop is
-  simply resized from it. That is the best case: real detail, no model.
+- When the photo already has enough pixels, the crop is simply resized from
+  it. That is the best case: real detail, no model.
 - When it does not, the crop is first enlarged by FSRCNN, a small
-  super-resolution network (35 KB, in `vendor/fsrcnn/`), then resized to the
-  exact size. Entries made this way carry `"upscaler": "fsrcnn-x2"` in
-  `alt-text.json`.
+  super-resolution network (35 KB, in `vendor/fsrcnn/`): once if that is
+  enough, twice for 4x from a crop under half the target width. It is then
+  resized to the exact size. `alt-text.json` records `scale` for every crop,
+  and `upscaler` and `upscale_passes` when the model ran.
 - The model sharpens edges a little better than ordinary resizing. It does not
-  invent detail, so a small or blurry photo is still soft at 2x. It also
-  cannot change a face, which the larger "AI upscalers" can.
+  invent detail. A small photo at 4x is large, not sharp: use 4x when the
+  source is big, or when you need the pixel count and accept the softness.
+- Changing a size keeps the crop box and the alt text. In a saved folder,
+  change a card's switch and save again; only that crop is exported anew.
 - Both tools run the same model file and give the same pixels from it, to
-  within one brightness level. The files still differ slightly, because the
-  final resize and encoding are done by Pillow in one and the browser in the
+  within one brightness level. The files still differ slightly, because
+  resizing and encoding are done by Pillow in one and the browser in the
   other.
-- In the browser, five 2x crops take a few seconds. Everything still runs on
-  your machine.
+- In the browser a card shows a progress bar while the model runs. Five 4x
+  crops took 5 to 25 seconds here. Very large images (a 4x `hero` is 24.6
+  megapixels) may not export on phones.
 
 ## Hosting
 
@@ -223,9 +231,9 @@ python3 tests/test_parity.py       # or: pytest tests/
 ```
 
 It starts its own local server, opens the app in headless Chromium, and
-compares the two output folders for a single portrait, the same portrait with
-Upscale 2x, and a two-person photo (framed alone and with Group Mode). It
-checks that:
+compares the two output folders for a single portrait at 1x, 2x and 4x, a
+larger copy with a different size per crop, and a two-person photo (framed
+alone and with Group Mode). It checks that:
 
 - both find the same faces, within 2px;
 - every crop box matches within 2px, and within 1px when both are given the
@@ -234,10 +242,11 @@ checks that:
 - `alt-text.json` has the same structure and values, and `README.md` matches
   line for line (measured numbers inside warnings may differ in the last
   digit);
-- with Upscale 2x, every file is exactly twice the preset size and the two
-  tools' crops differ by less than 3 brightness levels on average.
+- every file is exactly the preset size times its scale, the model ran the
+  minimum number of times (none, once or twice), and the two tools' upscaled
+  crops differ by less than 3 brightness levels on average.
 
-It takes about a minute. It does not test EXIF-rotated photos, WebP or PNG
+It takes about two minutes. It does not test EXIF-rotated photos, WebP or PNG
 output, or saving straight to a folder.
 
 ## Licence

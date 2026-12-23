@@ -49,9 +49,15 @@ CASES = {
     "single": dict(image="astronaut", group=False),
     "two-people": dict(image="pair", group=False),
     "two-people-group": dict(image="pair", group=True),
-    "single-upscaled": dict(image="astronaut", group=False, upscale=True),
+    "single-2x": dict(image="astronaut", group=False, scale=2),
+    # 4x on a small photo: the x2 model runs twice for every crop.
+    "single-4x": dict(image="astronaut", group=False, scale=4),
+    # A different size per crop, on a photo large enough that the passes differ: none for hero,
+    # one for tri-hero and featured, two for testimonial and card (with the shrink before the second).
+    "mixed-scales": dict(image="astronaut3x", group=False, scale={"tri-hero": 2, "testimonial": 4, "featured": 2, "card": 4}),
 }
-# With "Upscale 2x" both sides run the same model, then resize and encode with different code
+MIXED_PASSES = {"hero": 0, "tri-hero": 1, "testimonial": 2, "featured": 1, "card": 2}
+# At 2x and 4x both sides run the same model, then resize and encode with different code
 # (Pillow against the browser canvas). Mean difference allowed between their crops, in levels of 255.
 UPSCALED_PIXEL_TOL = 3.0
 
@@ -66,6 +72,8 @@ def build_images(tmp):
     paths = {"astronaut": tmp / "astronaut.png", "pair": tmp / "pair.png"}
     src.save(paths["astronaut"])
     pair.save(paths["pair"])
+    paths["astronaut3x"] = tmp / "astronaut3x.png"               # enough pixels that the passes differ per preset
+    src.resize((src.width * 3, src.height * 3), Image.LANCZOS).save(paths["astronaut3x"])
     return paths
 
 
@@ -81,8 +89,14 @@ def read_folder(folder):
     return {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()}
 
 
-def cli_outputs(image, out, group, upscale=False):
-    run_cli(image, "-o", out, "--format", "jpg", *(["--group"] if group else []), *(["--upscale"] if upscale else []))
+def scale_args(scale):
+    if isinstance(scale, dict):
+        return ["--preset-scale", ",".join(f"{name}={n}" for name, n in scale.items())]
+    return ["--scale", scale] if scale != 1 else []
+
+
+def cli_outputs(image, out, group, scale=1):
+    run_cli(image, "-o", out, "--format", "jpg", *(["--group"] if group else []), *scale_args(scale))
     folder = out / image.stem
     first = read_folder(folder)
     manifest = json.loads(first["alt-text.json"])
@@ -131,7 +145,7 @@ def export_zip(page):
         return {name.split("/", 1)[1]: z.read(name) for name in z.namelist()}
 
 
-def browser_outputs(browser, server, image, group, cli_manifest, upscale=False):
+def browser_outputs(browser, server, image, group, cli_manifest, scale=1):
     page = browser.new_page(accept_downloads=True)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -143,8 +157,11 @@ def browser_outputs(browser, server, image, group, cli_manifest, upscale=False):
     page.select_option("#fmt", "jpg")
     if group:
         page.check("#group")
-    if upscale:
-        page.check("#upscale")
+    if isinstance(scale, dict):                                  # each card's own switch
+        for name, n in scale.items():
+            page.click(f'.card[data-name="{name}"] .scale button[data-scale="{n}"]')
+    elif scale != 1:                                             # the toolbar's "Set all"
+        page.click(f'#scaleAll button[data-scale="{scale}"]')
     first = export_zip(page)
     for name, text in ALT_TEXT.items():
         page.fill(f'.card[data-name="{name}"] textarea', text)
@@ -167,10 +184,10 @@ def results(tmp_path_factory, browser, server):
     images = build_images(tmp)
     out = {}
     for case, spec in CASES.items():
-        upscale = spec.get("upscale", False)
-        cli_first, cli_renamed = cli_outputs(images[spec["image"]], tmp / f"out-{case}", spec["group"], upscale)
-        web = browser_outputs(browser, server, images[spec["image"]], spec["group"], json.loads(cli_first["alt-text.json"]), upscale)
-        out[case] = dict(scale=2 if upscale else 1,
+        scale = spec.get("scale", 1)
+        cli_first, cli_renamed = cli_outputs(images[spec["image"]], tmp / f"out-{case}", spec["group"], scale)
+        web = browser_outputs(browser, server, images[spec["image"]], spec["group"], json.loads(cli_first["alt-text.json"]), scale)
+        out[case] = dict(scale=scale, name=case,
                          cli=cli_first, cli_renamed=cli_renamed, web=web[0], web_renamed=web[1], web_same_heads=web[2],
                          source=images[spec["image"]].read_bytes())
     return out
@@ -253,7 +270,7 @@ def test_manifest_structure_and_values_identical(case, stage):
     assert list(a["variations"]) == list(b["variations"])
     for name, va in a["variations"].items():
         vb = b["variations"][name]
-        for k in ("label", "file", "width", "height", "framing", "safe_zone", "alt_text", "alt_status", "scale", "upscaler"):
+        for k in ("label", "file", "width", "height", "framing", "safe_zone", "alt_text", "alt_status", "scale", "upscaler", "upscale_passes"):
             assert va.get(k) == vb.get(k), f"{name}.{k}: CLI {va.get(k)!r} vs browser {vb.get(k)!r}"
         for k, x in va["achieved"].items():
             assert abs(x - vb["achieved"][k]) <= ACHIEVED_TOL, f"{name}.achieved.{k}: CLI {x} vs browser {vb['achieved'][k]}"
@@ -283,9 +300,28 @@ def test_files_are_what_the_manifest_says(case):
         for name, v in m["variations"].items():
             with Image.open(io.BytesIO(folder[v["file"]])) as im:
                 assert im.size == (v["width"], v["height"]) and im.format == "JPEG", f"{side}: {v['file']} is {im.format} {im.size}"
-                want = (presets[name]["width"] * case["scale"], presets[name]["height"] * case["scale"])
+                n = scale_of(case, name)
+                want = (presets[name]["width"] * n, presets[name]["height"] * n)
                 assert im.size == want, f"{side}: {name} is {im.size}, expected {want}"
-            assert v.get("scale", 1) == case["scale"], f"{side}: {name} records scale {v.get('scale')}"
+            assert v["scale"] == n, f"{side}: {name} records scale {v['scale']}, expected {n}"
+            assert f"__{want[0]}x{want[1]}__" in v["file"], f"{side}: {v['file']} does not carry its real size"
+
+
+def scale_of(case, name):
+    return case["scale"].get(name, 1) if isinstance(case["scale"], dict) else case["scale"]
+
+
+def test_model_passes_are_the_minimum_needed(case):
+    for side in ("cli", "web"):
+        for name, v in manifest(case[side])["variations"].items():
+            n, crop_w = scale_of(case, name), v["crop_box"][2] - v["crop_box"][0]
+            want = 0 if n == 1 or crop_w >= v["width"] else 2 if n == 4 and 2 * crop_w < v["width"] else 1
+            assert v.get("upscale_passes", 0) == want, f"{side}: {name} ran the model {v.get('upscale_passes', 0)} times, expected {want}"
+            assert (v.get("upscaler") == "fsrcnn-x2") == (want > 0)
+            if case["name"] == "single-4x":
+                assert want == 2, f"{name}: 4x on a small photo should take two passes"
+            if case["name"] == "mixed-scales":
+                assert want == MIXED_PASSES[name], f"{name}: expected {MIXED_PASSES[name]} passes, the rule gives {want}"
 
 
 def test_upscaled_crops_look_the_same(case):
@@ -293,7 +329,6 @@ def test_upscaled_crops_look_the_same(case):
         pytest.skip("not an upscaled case")
     a, b = case["cli"], case["web"]
     for name, v in manifest(a)["variations"].items():
-        assert v.get("upscaler") == "fsrcnn-x2", f"{name}: the model should have run on this small photo"
         with Image.open(io.BytesIO(a[v["file"]])) as x, Image.open(io.BytesIO(b[manifest(b)["variations"][name]["file"]])) as y:
             diff = ImageChops.difference(x.convert("RGB"), y.convert("RGB"))
             mean = sum(ImageStat.Stat(diff).mean) / 3

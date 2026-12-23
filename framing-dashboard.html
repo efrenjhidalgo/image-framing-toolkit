@@ -39,8 +39,17 @@
     border-radius: 6px; padding: 5px 8px; font: inherit; width: 100%; }
   .bar select { width: auto; padding: 7px 8px; border-radius: 8px; background: var(--panel); }
   select:disabled { opacity: .45; }
-  .tog { display: flex; gap: 6px; align-items: center; padding: 0 6px; color: var(--dim); cursor: pointer; white-space: nowrap; }
-  .tog:has(input:disabled) { opacity: .45; cursor: default; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { all: unset; padding: 2px 9px; font-size: 12px; color: var(--dim); cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .seg button:disabled { opacity: .45; cursor: default; }
+  .setall { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 12px; white-space: nowrap; }
+  .scalebar { display: flex; gap: 10px; align-items: center; min-height: 22px; }
+  .prog { flex: 1; display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--dim); }
+  .prog b { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .prog i { display: block; height: 100%; width: 0; background: var(--accent); }
 
   main { display: grid; grid-template-columns: minmax(320px, 5fr) 7fr; gap: 24px; padding: 24px; }
   @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
@@ -135,7 +144,7 @@
   <select id="fmt" aria-label="File format for the crops" title="File format for the crops" disabled>
     <option value="">Format: same as photo</option><option value="jpg">Format: JPG</option>
     <option value="webp">Format: WebP</option><option value="png">Format: PNG</option></select>
-  <label class="tog" title="Save every crop at twice its size. Slower: small photos are sharpened by a model first."><input id="upscale" type="checkbox" disabled> Upscale 2x</label>
+  <span class="setall" title="Export size for every crop. Each crop also has its own 1x / 2x / 4x switch.">Set all <span class="seg" id="scaleAll" role="group" aria-label="Export size for every crop"><button type="button" data-scale="1">1x</button><button type="button" data-scale="2">2x</button><button type="button" data-scale="4">4x</button></span></span>
   <button id="saveSync" class="primary" type="button" disabled>Save to folder</button>
   <button id="zipAll" class="primary" type="button" disabled>Download .zip</button>
   <button id="advBtn" class="quiet" type="button" aria-haspopup="dialog">Advanced</button>
@@ -248,6 +257,14 @@ const currentSlug = () => manifest ? manifest.slug : (slugify(imgName.replace(/\
 function getCrop(name, p) {
   return pinned[name] || computeCrop(img.naturalWidth, img.naturalHeight, head, p);
 }
+// Export size per preset: 1, 2 or 4 times the preset's pixels. Picked on each card.
+let scales = {};
+const scaleOf = name => scales[name] || 1;
+// True when a saved crop's size switch no longer matches its file: same box, but it must be exported again.
+const rescaled = name => !draft && !!manifest?.variations?.[name] && scaleOf(name) !== (manifest.variations[name].scale || 1);
+// How many times the x2 model runs for a crop cropW wide that must end up targetW wide.
+// Mirror of upscale_passes in crop_presets.py.
+const upscalePasses = (cropW, targetW, scale) => scale === 1 || cropW >= targetW ? 0 : scale === 4 && 2 * cropW < targetW ? 2 : 1;
 function repin() {
   pinned = {};
   if (!manifest || draft) return;
@@ -391,9 +408,8 @@ function ensureStubs() {
   for (const [name, p] of Object.entries(config.presets)) {
     if (p.enabled === false) continue;
     const v = manifest.variations[name] ||= { label: p.label || name, alt_text: "", alt_status: "pending" };
-    const s = $("upscale").checked ? 2 : 1;
-    v.width = p.width * s; v.height = p.height * s;
-    if (s === 2) v.scale = 2; else delete v.scale;
+    const s = scaleOf(name);
+    v.width = p.width * s; v.height = p.height * s; v.scale = s;
     v.file = variationFilename(manifest.slug, name, v, v.alt_text, ext);
   }
 }
@@ -404,7 +420,7 @@ function loadImage(file) {
   const el = new Image();
   el.onload = async () => {
     img = el; imgName = file.name; srcFile = file; head = null; pinned = {};
-    faces = []; selFace = 0; facesDirty = false; current = null; rootDir = null; draft = true;
+    faces = []; selFace = 0; facesDirty = false; current = null; rootDir = null; draft = true; scales = {};
     groupMode = $("group").checked;
     manifest = { schema: 1, slug: slugify(file.name.replace(/\.[^.]+$/, "")) || "image", source_file: file.name,
       original: "original" + (extOf(file.name) || ".jpg"), source_size: [img.naturalWidth, img.naturalHeight],
@@ -580,8 +596,9 @@ function render() {
     const name = card.dataset.name, p = config.presets[name];
     card.classList.toggle("off", p.enabled === false);
     card.classList.toggle("sel", selected === name);
-    const s = draft ? ($("upscale").checked ? 2 : 1) : manifest?.variations?.[name]?.scale || 1;
-    card.querySelector("h3 span").textContent = `${p.width * s}×${p.height * s}` + (s === 2 ? " (2x)" : "");
+    const s = scaleOf(name);
+    card.querySelector("h3 span").textContent = `${p.width * s}×${p.height * s}` + (s > 1 ? ` (${s}x)` : "");
+    for (const b of card.querySelectorAll(".scale button")) { b.setAttribute("aria-pressed", String(Number(b.dataset.scale) === s)); b.disabled = !manifest; }
     const b = drawPreview(card.querySelector("canvas"), p, name);
     const ul = card.querySelector("ul"); ul.replaceChildren();
     const lines = !img ? [] : b.warnings.length ? b.warnings : ["framing targets met"];
@@ -594,7 +611,7 @@ function render() {
     const badge = card.querySelector(".badge");
     badge.hidden = !manifest || !img || draft;
     if (manifest && img && !draft) {
-      const cli = !!(b && b.pinned);
+      const cli = !!(b && b.pinned) && !rescaled(name);
       badge.className = "badge " + (cli ? "cli" : "live");
       badge.textContent = cli ? "matches the saved file"
                               : "changed since the last save";
@@ -602,13 +619,15 @@ function render() {
     const v = manifest?.variations?.[name];
     card.querySelector(".alt").hidden = !v;
     if (v) card.querySelector(".alt code").textContent =
-      variationFilename(manifest.slug, name, v, v.alt_text, v.file.slice(v.file.lastIndexOf(".")));
+      variationFilename(manifest.slug, name, { width: p.width * s, height: p.height * s }, v.alt_text, v.file.slice(v.file.lastIndexOf(".")));
   }
   $("copyCli").disabled = !img;
   $("saveAlt").disabled = !manifest;
   $("saveSync").disabled = !(manifest && canWrite && (draft || (current && current.dir)));
   $("zipAll").disabled = !manifest;
-  $("fmt").disabled = $("upscale").disabled = !draft;
+  $("fmt").disabled = !draft;
+  const used = new Set(Object.keys(config.presets).filter(n => config.presets[n].enabled !== false).map(scaleOf));
+  for (const b of $("scaleAll").children) { b.setAttribute("aria-pressed", String(used.size === 1 && used.has(Number(b.dataset.scale)))); b.disabled = !manifest; }
 }
 
 // ---- preset cards ----------------------------------------------------------
@@ -621,6 +640,8 @@ function buildCards() {
       <header><h3 title="Show this crop on the source"><b></b><span></span></h3>
         <label class="row"><input type="checkbox" data-k="enabled"> on</label>
         <button class="dl">PNG</button></header>
+      <div class="scalebar"><span class="seg scale" role="group" aria-label="Export size"><button type="button" data-scale="1">1x</button><button type="button" data-scale="2">2x</button><button type="button" data-scale="4">4x</button></span>
+        <span class="prog" role="status" hidden><b><i></i></b><span></span></span></div>
       <canvas></canvas><span class="badge" hidden></span><ul></ul>
       <label class="alt" hidden>Alt text<textarea rows="2" placeholder="Describe what this crop shows"></textarea><code></code></label>
       <details><summary>Adjust</summary><div class="fields">
@@ -637,6 +658,7 @@ function buildCards() {
     if (mv && !mv.alt_text && mv.previous_alt_text) ta.title = "Stale: written for an earlier crop box. Edit to confirm.";
     ta.oninput = () => { const v = manifest.variations[name]; v.alt_text = ta.value.trim(); render(); };
     card.querySelector("h3").onclick = () => { selected = selected === name ? null : name; render(); };
+    for (const b of card.querySelectorAll(".scale button")) b.onclick = () => { scales[name] = Number(b.dataset.scale); render(); };
     for (const input of card.querySelectorAll("[data-k]")) {
       const k = input.dataset.k;
       if (input.type === "checkbox") input.checked = p[k] !== false;
@@ -674,7 +696,10 @@ $("copyCli").onclick = async () => {
   const quoted = "'" + path.replace(/'/g, "'\\''") + "'";
   const arg = f => ` --head ${[f.cx, f.top, f.chin, f.eye].map(Math.round).join(",")}`;
   const h = !head ? "" : head.group ? " --group" + faces.map(arg).join("") : arg(head);
-  const cmd = `./crop_presets.py ${quoted}${h}${$("upscale").checked ? " --upscale" : ""}`;
+  const on = Object.keys(config.presets).filter(n => config.presets[n].enabled !== false), sizes = new Set(on.map(scaleOf));
+  const sc = sizes.size === 1 ? (sizes.has(1) ? "" : ` --scale ${[...sizes][0]}`)
+                              : " --preset-scale " + on.filter(n => scaleOf(n) > 1).map(n => `${n}=${scaleOf(n)}`).join(",");
+  const cmd = `./crop_presets.py ${quoted}${h}${sc}`;
   try { await navigator.clipboard.writeText(cmd); status(`Copied: ${cmd}`); }
   catch { status(`Copy this: ${cmd}`); }
 };
@@ -734,7 +759,7 @@ async function openFolder(name) {
     selFace = Math.max(0, (m.faces || []).findIndex(f => f.selected));
     groupMode = !!(m.head && m.head.group); facesDirty = false;
     $("group").checked = groupMode; head = m.head || null;
-    $("upscale").checked = Object.values(m.variations || {}).some(v => v.scale === 2);
+    scales = Object.fromEntries(Object.entries(m.variations || {}).map(([n, v]) => [n, v.scale || 1]));
     document.body.classList.remove("empty");
     repin(); buildCards(); render();
     const n = Object.keys(pinned).length, total = Object.keys(m.variations || {}).length;
@@ -759,25 +784,40 @@ async function writeFile(dir, name, data) {
   const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
   await w.write(data); await w.close();
 }
-// The crop at `scale` times the preset's size. At 2x the model runs only when the crop has fewer
-// pixels than that (as in crop_presets.py); a large enough source is simply resized.
-async function renderCrop(box, p, ext, scale = 1) {
+// The crop at `scale` times the preset's size, as in process() in crop_presets.py. The x2 model
+// runs 0, 1 or 2 times (upscalePasses); the result is then resized to the exact size. Before a
+// second pass its input is shrunk to half the target if it would overshoot, so nothing larger
+// than the final image is ever held. Canvases are emptied as soon as they are finished with.
+async function renderCrop(box, p, ext, scale = 1, onProgress = () => {}) {
   const W = p.width * scale, H = p.height * scale, bw = box[2] - box[0], bh = box[3] - box[1];
+  const passes = upscalePasses(bw, W, scale);
   const canvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h });
-  let source = img, sx = box[0], sy = box[1], sw = bw, sh = bh;
-  const model = scale === 2 && bw < W;
-  if (model) {
-    const raw = canvas(bw, bh), rctx = raw.getContext("2d", { willReadFrequently: true });
-    rctx.drawImage(img, sx, sy, bw, bh, 0, 0, bw, bh);
-    const doubled = await Upscaler.upscale(rctx.getImageData(0, 0, bw, bh));
-    source = canvas(doubled.width, doubled.height); source.getContext("2d").putImageData(doubled, 0, 0);
-    sx = sy = 0; sw = doubled.width; sh = doubled.height;
+  const free = c => { c.width = c.height = 0; };
+  let work = null;
+  if (passes) {
+    work = canvas(bw, bh);
+    work.getContext("2d", { willReadFrequently: true }).drawImage(img, box[0], box[1], bw, bh, 0, 0, bw, bh);
+    for (let i = 0; i < passes; i++) {
+      if (i === 1 && work.width * 2 > W) {
+        const half = canvas(W / 2, H / 2), hctx = half.getContext("2d", { willReadFrequently: true });
+        hctx.imageSmoothingQuality = "high"; hctx.drawImage(work, 0, 0, W / 2, H / 2);
+        free(work); work = half;
+      }
+      const pixels = work.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, work.width, work.height);
+      free(work);
+      const share = passes === 1 ? [0, 1] : i === 0 ? [0, 0.2] : [0.2, 1];      // the second pass has four times the pixels
+      const doubled = await Upscaler.upscale(pixels, f => onProgress(share[0] + f * (share[1] - share[0])));
+      work = canvas(doubled.width, doubled.height); work.getContext("2d").putImageData(doubled, 0, 0);
+    }
   }
   const c = canvas(W, H), ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
   if (ext !== ".png") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); }
-  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, W, H);
-  const blob = await new Promise((ok, fail) => c.toBlob(b => b && b.type === MIME[ext] ? ok(b) : fail(new Error(`this browser cannot encode ${ext}`)), MIME[ext], 0.88));
-  return { blob, model };
+  if (work) { ctx.drawImage(work, 0, 0, work.width, work.height, 0, 0, W, H); free(work); }
+  else ctx.drawImage(img, box[0], box[1], bw, bh, 0, 0, W, H);
+  try {
+    const blob = await new Promise((ok, fail) => c.toBlob(b => b && b.type === MIME[ext] ? ok(b) : fail(new Error(b ? `this browser cannot encode ${ext}` : `this browser could not produce a ${W}x${H} image`)), MIME[ext], 0.88));
+    return { blob, passes };
+  } finally { free(c); }
 }
 // Mirror of write_readme in crop_presets.py.
 function readmeText(m) {
@@ -793,7 +833,11 @@ function readmeText(m) {
   return lines.join("\n");
 }
 
-$("fmt").onchange = $("upscale").onchange = () => { ensureStubs(); render(); };
+$("fmt").onchange = () => { ensureStubs(); render(); };
+for (const b of $("scaleAll").children) b.onclick = () => {
+  for (const name of Object.keys(config.presets)) scales[name] = Number(b.dataset.scale);
+  render();
+};
 
 // Writes the folder for the current photo through `w`:
 //   { read(name) -> Blob|null, write(name, data), remove(name), all: copy unchanged files too }
@@ -809,26 +853,30 @@ async function exportAll(w) {
   for (const name of names) {
     const p = config.presets[name]; let v = m.variations[name];
     const crop = p ? getCrop(name, p) : null;
-    const mustRender = p && p.enabled !== false && !crop.pinned;
+    const mustRender = p && p.enabled !== false && (!crop.pinned || rescaled(name));
     if (draft && !mustRender) { delete m.variations[name]; continue; }   // preset switched off before saving
     if (!v && !mustRender) continue;
     const ext = v && v.file ? extOf(v.file) : defaultExt, oldFile = !draft && v && v.file;
     const alt = ((v && v.alt_text) || "").trim();
-    const scale = draft ? ($("upscale").checked ? 2 : 1) : (v && v.scale) || 1;
+    const scale = mustRender ? scaleOf(name) : (v && v.scale) || 1;
     const size = { width: p ? p.width * scale : 0, height: p ? p.height * scale : 0 };
     const newFile = variationFilename(m.slug, name, mustRender ? size : v, alt, ext);
     if (mustRender) {
       const l = Math.round(crop.x), t = Math.round(crop.y);
       const box = [l, t, Math.min(iw, l + Math.max(1, Math.round(crop.w))), Math.min(ih, t + Math.max(1, Math.round(crop.h)))];
-      if (scale === 2) status(`Upscaling ${p.label || name}…`);
-      const out = await renderCrop(box, p, ext, scale);
+      const bar = upscalePasses(box[2] - box[0], size.width, scale) ? document.querySelector(`.card[data-name="${CSS.escape(name)}"] .prog`) : null;
+      let out;
+      try {
+        if (bar) { bar.hidden = false; bar.querySelector("i").style.width = "0"; bar.lastElementChild.textContent = "upscaling…"; status(`Upscaling ${p.label || name} to ${size.width}×${size.height}…`); }
+        out = await renderCrop(box, p, ext, scale, f => { if (bar) { bar.querySelector("i").style.width = `${Math.round(f * 100)}%`; bar.lastElementChild.textContent = `upscaling ${Math.round(f * 100)}%`; } });
+      } finally { if (bar) bar.hidden = true; }
       await w.write(newFile, out.blob);
       v = m.variations[name] = { ...(v || {}), label: p.label || name, file: newFile, width: size.width, height: size.height, crop_box: box,
         framing: { eye_y: p.eye_y, target_x: p.target_x, head_to_frame: p.head_to_frame }, safe_zone: p.safe_zone || "none",
         achieved: crop.achieved && Object.fromEntries(Object.entries(crop.achieved).map(([k, x]) => [k, Math.round(x * 1e4) / 1e4])),
         warnings: crop.warnings, alt_text: alt, rendered_by: "dashboard" };
-      if (scale === 2) v.scale = 2; else delete v.scale;
-      if (out.model) v.upscaler = "fsrcnn-x2"; else delete v.upscaler;
+      v.scale = scale;
+      if (out.passes) { v.upscaler = "fsrcnn-x2"; v.upscale_passes = out.passes; } else { delete v.upscaler; delete v.upscale_passes; }
       done.rendered++;
     } else if (newFile !== oldFile || w.all) {       // same pixels: copy the bytes, no re-encode
       const old = await w.read(oldFile);
