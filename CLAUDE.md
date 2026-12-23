@@ -12,8 +12,8 @@ size are consistent across a site.
 | `framing-dashboard.html` | The browser app: open a photo, detect faces, preview and adjust crops, write alt text, save a folder or a .zip. Also reviews CLI output. No build step. |
 | `face-detect.js` | Browser face detection (`window.YuNet.detect`). Runs the same model as the CLI through ONNX Runtime Web. |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1, WebAssembly build, unmodified (MIT). About 15 MB. |
-| `upscale.js` | One 2x model pass in the browser (`window.Upscaler.upscale`). Mirror of `upscale_2x` in the CLI. 4x is two passes. |
-| `vendor/fsrcnn/` | `FSRCNN_x2.onnx` (35 KB, Apache-2.0), its licence, source note and `convert.py`, which rebuilds it from the original TensorFlow weights. |
+| `upscale.js` | The 4x restoration model in the browser (`window.Upscaler.restore`). Mirror of `restore_4x` in the CLI. |
+| `vendor/realesrgan/` | `realesr-general-x4v3.onnx` (4.9 MB, BSD-3-Clause, from Real-ESRGAN), its licence, source note and `convert.py`, which rebuilds it from the original PyTorch weights. |
 | `index.html` | Redirect to the dashboard, so the GitHub Pages root URL works. `.nojekyll` makes Pages serve files as they are. |
 | `models/yunet_n_640_640.onnx` | YuNet face detector weights, from the YuNet authors' repo (ShiqiYu/libfacedetection.train). Required for detection. |
 | `requirements.txt` | Locked dependency ranges. |
@@ -31,6 +31,7 @@ pip install -r requirements.txt
 ./crop_presets.py photo.jpg --format webp        # jpg | png | webp
 ./crop_presets.py photo.jpg --scale 4            # every crop at 1, 2 or 4 times the preset size (--upscale = --scale 2)
 ./crop_presets.py photo.jpg --preset-scale hero=4,card=2   # per preset; the rest follow --scale
+./crop_presets.py photo.jpg --scale 2 --detail-strength 0.4   # at 2x/4x: share of the restoration model, 0-1 (default 0.7)
 ./crop_presets.py team.jpg --face 2              # several faces: frame the 2nd from the left (default: largest)
 ./crop_presets.py team.jpg --group               # frame every detected face together
 ./crop_presets.py team.jpg --group-auto          # same, ignoring faces under 60% of the tallest
@@ -126,39 +127,49 @@ output/
   - names: `slugify` / `variation_filename` against `slugify` /
     `variationFilename`.
   - summaries: `write_readme` against `readmeText`.
-  - upscaling: `upscale_2x` and `UPSCALE_TILE` / `UPSCALE_PAD` (Python) against
-    `upscale.js` (`TILE` / `PAD`); `upscale_passes` / `render_crop` against
-    `upscalePasses` / `renderCrop`.
+  - restoration: `restore_4x`, `tile_starts`, `RESTORE_TILE` /
+    `RESTORE_OVERLAP` (Python) against `upscale.js` (`restore`, `tileStarts`,
+    `TILE` / `OVERLAP`); `render_crop` / `model_input_size` against
+    `renderCrop` / `modelInputSize`; `DEFAULT_DETAIL` in both.
 - **Scale: 1x, 2x or 4x per crop.** CLI: `--scale N` for all, `--upscale` as an
   alias for `--scale 2`, `--preset-scale NAME=N,...` to override single
-  presets. Dashboard: a 1x | 2x | 4x switch on every card (`scales`, default
-  1x, reset when a new photo is opened) and "Set all" in the toolbar.
+  presets, `--detail-strength 0-1`. Dashboard: a 1x | 2x | 4x switch on every
+  card (`scales`, default 1x, reset when a new photo is opened), "Set all" and
+  the Natural / Max detail slider in the toolbar.
   - The file is the preset size times the scale. The manifest records that
-    real size in `width` / `height`, `scale` on every entry, and `upscaler`
-    (`"fsrcnn-x2"`) plus `upscale_passes` (1 or 2) only when the model ran.
-    Entries written before this have no `scale`; read that as 1.
-  - Passes, by crop width against target width: 0 when the crop already has
-    the pixels (or at 1x); 2 when the scale is 4 and the crop is under half
-    the target; otherwise 1. 2x never takes two passes.
-  - Pipeline: crop, model pass(es), resize to the exact size. Before a second
-    pass, if doubling would overshoot the target, the input is shrunk to half
-    the target first, so nothing larger than the final image is ever held.
-    Resizes are Lanczos in Pillow and canvas scaling in the browser, so files
-    are close (under 1 level on average), not identical.
-  - One pass: FSRCNN takes luma only. Both sides convert to YCbCr with the
-    same coefficients, double chroma and alpha bilinearly and round the same
-    way, so a pass matches to within one level. Tiles are 256px with 8px of
-    overlap, wider than the network's reach (6px): tiled and untiled results
-    are identical. Do not shrink the overlap below 6.
-  - Browser memory: `upscale.js` disposes each tile's tensors and never holds
-    a doubled chroma plane; `renderCrop` empties each canvas when done with
-    it. Keep both when editing.
-  - The crop box does not depend on scale, so alt text is kept when only the
-    scale changes. In a saved folder the switches stay live: a changed switch
-    turns the badge amber and "Save to folder" re-exports just that crop from
-    its stored `crop_box`, deleting the old file.
-  - `--sync` works from the manifest's `width` / `height`, never the preset's,
-    so mixed-scale folders need nothing special.
+    real size in `width` / `height` and `scale` on every entry; at 2x and 4x
+    also `detail_strength`, and `upscaler` (`"realesr-general-x4v3"`) when the
+    model ran. Entries without `scale` are 1x.
+  - 1x is the plain crop, as before. **At 2x and 4x the model always runs**,
+    even when the photo already has the pixels (this was asked for: blurry or
+    compressed large photos get cleaned too). The one exception is detail
+    strength 0, which is a plain resize and skips the model.
+  - Pipeline: (a) plain = the crop resized to the target; (b) the model's
+    input = the crop as it is, or shrunk to the preset's 1x size when it is
+    larger, which bounds the work at the preset's own pixel count; (c) the
+    model makes it 4x; (d) that is resized to the target, so at 2x it is
+    usually a downscale; (e) result = strength x model + (1 - strength) x
+    plain. Alpha comes from the plain resize. Resizes are Lanczos in Pillow
+    and canvas scaling in the browser; the mix is numpy in one and a
+    `globalAlpha` draw in the other. Files agree to under 1 level on average.
+  - Tiles are 128px, stepping 112, the last one on each axis pulled back to
+    end at the edge. Each new tile is faded in over its 16px overlap (64px at
+    4x): along a row of tiles first, then row into image, which makes the
+    blend exact in both directions. The model's reach is 34px, more than the
+    overlap, so tiled output is not identical to untiled (mean difference
+    about 0.1 level) but no boundary shows: the extra step at a tile edge is
+    under 0.05 level. 128px tiles are also the fastest size in WebAssembly.
+  - Browser memory: `upscale.js` disposes each tile's tensors and holds one
+    row of tiles in floats; `renderCrop` empties each canvas when done with it
+    and mixes on the canvas, never through `getImageData` at the target size.
+    Finished model crops are kept in `restoredCrops` (cleared with the photo),
+    so exporting the same thing again is instant. Keep all three.
+  - The crop box does not depend on scale or strength, so alt text is kept
+    when only those change. In a saved folder the switches and the slider stay
+    live: a change turns the affected badges amber and "Save to folder"
+    re-exports just those crops from their stored `crop_box`.
+  - `--sync` checks every file against the `width` / `height` its own entry
+    records (never the preset's), and that `scale` is 1, 2 or 4.
 - **Detection is kept pixel-identical where it can be.** `face-detect.js`
   reimplements `cv2.resize(..., INTER_AREA)` (`areaResize`, including OpenCV's
   use of `1/fx` as the step on both axes) so both detectors see the same
@@ -198,8 +209,8 @@ output/
 - `slugify` / `variation_filename` (Python) and `slugify` /
   `variationFilename` (dashboard) must also match, or the dashboard's file-name
   preview lies.
-- **Toolbar.** Only Open photo, the format menu, "Set all" (scale), one save
-  button and Advanced are in the toolbar. The save button is "Save to folder" where the File
+- **Toolbar.** Only Open photo, the format menu, "Set all" (scale), the detail
+  slider, one save button and Advanced are in the toolbar. The save button is "Save to folder" where the File
   System Access API exists and "Download .zip" elsewhere; the other one is
   moved into the Advanced drawer at start-up. Open saved folder, presets
   load/export, alt-text.json download and Copy CLI command live in Advanced.
@@ -229,8 +240,9 @@ point is `index.html`. Every push to `main` redeploys it.
 
 Run `python3 tests/test_parity.py` first. It covers framing, detection,
 naming and the summary files for a single portrait and a two-person photo,
-with and without Group Mode, plus the portrait at 2x, at 4x, and a larger
-copy with a different scale per crop. It does not cover EXIF rotation, WebP/PNG
+with and without Group Mode, plus 2x on every crop, mixed scales, detail
+strength 0 and 1, and a scaled crop in Group Mode. It takes about five
+minutes, nearly all of it the browser running the model. It does not cover EXIF rotation, WebP/PNG
 output, reopening a folder, or the folder-save path, so after touching the
 maths or the layout also check by hand:
 
@@ -267,16 +279,23 @@ maths or the layout also check by hand:
   and file size differ from the CLI's, and browsers that cannot encode WebP
   (older Safari) fail that export with a message.
 - The first detection downloads about 15 MB of WebAssembly.
-- FSRCNN is a small model. It beat Lanczos by about half a decibel on the test
-  portrait; it does not restore detail that is not in the photo. Larger
-  upscalers (Real-ESRGAN "compact" size) were measured at about two minutes
-  for five crops in single-threaded WebAssembly and were not used.
+- The restoration model is generative. It removes blur, noise and JPEG blocks
+  and redraws edges, but skin comes out smooth and eyes and teeth are redrawn,
+  not recovered: at high detail strength a face can stop looking like the
+  person. The default of 0.7 is a compromise, not a guarantee. On a sharp,
+  large photo 2x and 4x make the result worse than 1x resized by hand, because
+  the model only ever sees the crop at the preset's 1x size.
+- It is slow in the browser: about one second per tile in single-threaded
+  WebAssembly. A full set of five crops at 2x or 4x from a 1920x1080 photo
+  took 6.8 minutes in headless Chromium; the CLI took 36 seconds. Small photos
+  are quick (12 s for two crops of a 320px photo). There is no cancel button.
+  GitHub Pages does not send the headers that multi-threaded WebAssembly
+  needs; a service worker that adds them would be the next step.
+- The ONNX conversion was checked by its output, not number for number against
+  PyTorch (see `vendor/realesrgan/README.txt`).
 - `--scale 2` / `4` need `onnxruntime` (in `requirements.txt`) when the model
   has to run; the rest of the CLI runs without it.
-- 4x from a small photo is mostly interpolation. `hero` at 4x from a 512px
-  crop is a 15x enlargement: the model supplies 4x of it and a plain resize
-  the rest. A 4x `hero` is 7680x3200 (24.6 megapixels); iOS Safari limits a
-  canvas to about 16.7 megapixels, so that export is expected to fail there
-  with a message. Not tested on a real device.
-- The CLI holds whole float planes in memory: about 650 MB at peak for a 4x
-  set. The browser streams chroma row by row and stays far lower.
+- A 4x `hero` is 7680x3200 (24.6 megapixels); iOS Safari limits a canvas to
+  about 16.7 megapixels, so that export is expected to fail there with a
+  message. Not tested on a real device.
+- The CLI peaks at about 670 MB for a full 4x set; the browser's JS heap stays under 100 MB.

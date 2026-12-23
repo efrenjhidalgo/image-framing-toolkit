@@ -60,9 +60,10 @@ REQUIRED = ("width", "height", "eye_y", "target_x", "head_to_frame")
 MANIFEST = "alt-text.json"
 HERE = Path(__file__).resolve().parent
 DEFAULT_MODEL = HERE / "models" / "yunet_n_640_640.onnx"
-UPSCALE_MODEL = HERE / "vendor" / "fsrcnn" / "FSRCNN_x2.onnx"
-UPSCALER = "fsrcnn-x2"
-UPSCALE_TILE, UPSCALE_PAD = 256, 8   # keep in sync with TILE / PAD in upscale.js
+UPSCALE_MODEL = HERE / "vendor" / "realesrgan" / "realesr-general-x4v3.onnx"
+UPSCALER = "realesr-general-x4v3"
+RESTORE_TILE, RESTORE_OVERLAP = 128, 16   # keep in sync with TILE / OVERLAP in upscale.js
+DEFAULT_DETAIL = 0.7                      # share of the model's output in a 2x / 4x crop
 SCALES = (1, 2, 4)
 
 
@@ -333,80 +334,91 @@ def save_image(img: Image.Image, path: Path, quality: int) -> None:
         img.save(path, optimize=True)
 
 
-# ---- 2x upscaling (mirror of upscale.js) ---------------------------------------
-_upscaler = None
+# ---- restoration at 2x / 4x (mirror of upscale.js and renderCrop) -----------------
+_restorer = None
 
 
-def _double(plane):
-    """Bilinear 2x of one plane (pixel centres, edges clamped): along x, then along y."""
+def tile_starts(n: int) -> list[int]:
+    """Where tiles begin along one axis: steps of TILE - OVERLAP, the last one pulled back to end at n."""
+    starts = [0]
+    while starts[-1] + RESTORE_TILE < n:
+        starts.append(min(starts[-1] + RESTORE_TILE - RESTORE_OVERLAP, n - RESTORE_TILE))
+    return starts
+
+
+def restore_4x(img: Image.Image) -> Image.Image:
+    """The image at four times the size, through the restoration model (RGB only).
+
+    Tiles overlap by RESTORE_OVERLAP pixels. Each new tile is faded in over that overlap, along
+    a row and then between rows, so no tile edge shows. Mirror of Upscaler.restore.
+    """
+    global _restorer
     import numpy as np
-
-    def along(a, axis):
-        a = np.moveaxis(a, axis, 0)
-        prev, nxt = np.concatenate([a[:1], a[:-1]]), np.concatenate([a[1:], a[-1:]])
-        out = np.empty((2 * a.shape[0],) + a.shape[1:], np.float32)
-        out[0::2], out[1::2] = 0.75 * a + 0.25 * prev, 0.75 * a + 0.25 * nxt
-        return np.moveaxis(out, 0, axis)
-    return along(along(plane, 1), 0)
-
-
-def upscale_2x(img: Image.Image) -> Image.Image:
-    """The image at twice the size. FSRCNN sharpens luma; chroma and alpha are interpolated."""
-    global _upscaler
-    import numpy as np
-    if _upscaler is None:
+    if _restorer is None:
         try:
             import onnxruntime as ort
         except ImportError:
-            sys.exit("error: --upscale needs onnxruntime. Run: pip install -r requirements.txt")
+            sys.exit("error: --scale 2 and 4 need onnxruntime. Run: pip install -r requirements.txt")
         if not UPSCALE_MODEL.exists():
-            sys.exit(f"error: upscaling model not found: {UPSCALE_MODEL}")
-        _upscaler = ort.InferenceSession(str(UPSCALE_MODEL), providers=["CPUExecutionProvider"])
+            sys.exit(f"error: restoration model not found: {UPSCALE_MODEL}")
+        _restorer = ort.InferenceSession(str(UPSCALE_MODEL), providers=["CPUExecutionProvider"])
 
-    if img.mode == "P" and "transparency" in img.info:
-        img = img.convert("RGBA")
-    alpha = np.asarray(img.getchannel("A"), np.float32) if "A" in img.getbands() else None
-    rgb = np.asarray(img.convert("RGB"), np.float32)
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    y = 0.299 * r + 0.587 * g + 0.114 * b
-    cb, cr = (b - y) * 0.564 + 128, (r - y) * 0.713 + 128
-    h, w = y.shape
-    # Tiles overlap by UPSCALE_PAD, which is wider than the network's reach, so the result is
-    # the same as running the whole image at once.
-    y2 = np.empty((2 * h, 2 * w), np.float32)
-    for ty in range(0, h, UPSCALE_TILE):
-        for tx in range(0, w, UPSCALE_TILE):
-            y0, y1 = max(0, ty - UPSCALE_PAD), min(h, ty + UPSCALE_TILE + UPSCALE_PAD)
-            x0, x1 = max(0, tx - UPSCALE_PAD), min(w, tx + UPSCALE_TILE + UPSCALE_PAD)
-            out = _upscaler.run(None, {"y": (y[y0:y1, x0:x1] / 255)[None, None]})[0][0, 0] * 255
-            th, tw = min(UPSCALE_TILE, h - ty), min(UPSCALE_TILE, w - tx)
-            y2[2 * ty:2 * (ty + th), 2 * tx:2 * (tx + tw)] = \
-                out[2 * (ty - y0):2 * (ty - y0 + th), 2 * (tx - x0):2 * (tx - x0 + tw)]
-    cb2, cr2 = _double(cb), _double(cr)
-    r2, b2 = y2 + (cr2 - 128) / 0.713, y2 + (cb2 - 128) / 0.564
-    g2 = (y2 - 0.299 * r2 - 0.114 * b2) / 0.587
-    planes = [r2, g2, b2] + ([] if alpha is None else [_double(alpha)])
-    data = np.clip(np.floor(np.stack(planes, -1) + 0.5), 0, 255).astype(np.uint8)
-    return Image.fromarray(data, "RGB" if alpha is None else "RGBA")
+    rgb = np.asarray(img.convert("RGB"), np.float32) / 255
+    h, w = rgb.shape[:2]
+    fade = 4 * RESTORE_OVERLAP
+    ramp = ((np.arange(fade) + 0.5) / fade).astype(np.float32)
+    out = np.empty((4 * h, 4 * w, 3), np.uint8)
+    for ty in tile_starts(h):
+        y1 = min(h, ty + RESTORE_TILE)
+        strip = np.empty((4 * (y1 - ty), 4 * w, 3), np.float32)
+        for tx in tile_starts(w):
+            x1 = min(w, tx + RESTORE_TILE)
+            tile = _restorer.run(None, {"image": rgb[ty:y1, tx:x1].transpose(2, 0, 1)[None]})[0][0]
+            tile = np.floor(np.clip(tile.transpose(1, 2, 0) * 255, 0, 255) + 0.5)
+            if tx > 0:
+                old = strip[:, 4 * tx:4 * tx + fade]
+                tile[:, :fade] = np.floor(old * (1 - ramp)[None, :, None] + tile[:, :fade] * ramp[None, :, None] + 0.5)
+            strip[:, 4 * tx:4 * x1] = tile
+        if ty > 0:
+            old = out[4 * ty:4 * ty + fade]
+            strip[:fade] = np.floor(old * (1 - ramp)[:, None, None] + strip[:fade] * ramp[:, None, None] + 0.5)
+        out[4 * ty:4 * y1] = strip
+    return Image.fromarray(out, "RGB")
 
 
-def upscale_passes(crop_w: int, target_w: int, scale: int) -> int:
-    """How many times the x2 model runs. Mirror of upscalePasses in the dashboard."""
-    if scale == 1 or crop_w >= target_w:
-        return 0                      # enough pixels already: a plain resize
-    return 2 if scale == 4 and 2 * crop_w < target_w else 1
+def model_input_size(crop_w: int, crop_h: int, base_w: int, base_h: int) -> tuple[int, int]:
+    """What the model is given: the crop as it is, or shrunk to the preset's 1x size if larger."""
+    return (crop_w, crop_h) if crop_w <= base_w else (base_w, base_h)
 
 
-def render_crop(img: Image.Image, box, out_w: int, out_h: int, passes: int) -> Image.Image:
-    """The crop at out_w x out_h, as renderCrop does in the dashboard."""
+def render_crop(img: Image.Image, box, base_w: int, base_h: int, scale: int, strength: float) -> Image.Image:
+    """The crop at scale times the preset's size. Mirror of renderCrop in the dashboard.
+
+    At 2x and 4x the result is strength x (restoration model) + (1 - strength) x (plain resize).
+    The model always runs then, however many pixels the photo has, unless strength is 0.
+    """
+    out_w, out_h = base_w * scale, base_h * scale
     crop = img.crop(box)
-    for i in range(passes):
-        # Before a second pass, shrink its input to half the target if it would overshoot,
-        # so nothing larger than the final image is ever held.
-        if i == 1 and crop.width * 2 > out_w:
-            crop = crop.resize((out_w // 2, out_h // 2), Image.Resampling.LANCZOS)
-        crop = upscale_2x(crop)
-    return crop.resize((out_w, out_h), Image.Resampling.LANCZOS)
+    if scale == 1 or strength <= 0:
+        return crop.resize((out_w, out_h), Image.Resampling.LANCZOS)
+    import numpy as np
+    alpha = "A" in crop.getbands() or (crop.mode == "P" and "transparency" in crop.info)
+    crop = crop.convert("RGBA" if alpha else "RGB")
+    plain = crop.resize((out_w, out_h), Image.Resampling.LANCZOS)
+    size = model_input_size(crop.width, crop.height, base_w, base_h)
+    small = crop.convert("RGB")
+    if size != small.size:
+        small = small.resize(size, Image.Resampling.LANCZOS)
+    restored = restore_4x(small).resize((out_w, out_h), Image.Resampling.LANCZOS)
+    a, b = np.asarray(restored), np.asarray(plain.convert("RGB"))
+    mixed = np.empty_like(a)
+    for y in range(0, out_h, 256):                       # in bands: a 4x hero is 24 megapixels
+        band = strength * a[y:y + 256].astype(np.float32) + (1 - strength) * b[y:y + 256].astype(np.float32)
+        mixed[y:y + 256] = np.clip(np.floor(band + 0.5), 0, 255)
+    result = Image.fromarray(mixed, "RGB")
+    if alpha:
+        result.putalpha(plain.getchannel("A"))
+    return result
 
 
 def parse_scales(args, presets: dict, ap) -> dict:
@@ -549,17 +561,19 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
         alt, previous = (prev.get("alt_text") or "").strip(), prev.get("previous_alt_text")
         if alt and prev.get("crop_box") != box:          # re-framed: old alt text is stale
             alt, previous = "", alt
-        # The file is `scale` times the preset's size. The x2 model runs only as often as the
-        # crop's own pixels require; a large enough source is simply resized.
+        # The file is `scale` times the preset's size. At 2x and 4x the restoration model
+        # always runs (unless the detail strength is 0) and is mixed with a plain resize.
         scale = args.scales[name]
         out_w, out_h = p["width"] * scale, p["height"] * scale
-        passes = upscale_passes(box[2] - box[0], out_w, scale)
+        strength = args.detail_strength
+        restored = scale > 1 and strength > 0
         v = {
             "label": p.get("label", name),
             "file": variation_filename(slug, name, out_w, out_h, alt, ext),
             "width": out_w, "height": out_h,
             "scale": scale,
-            **({"upscaler": UPSCALER, "upscale_passes": passes} if passes else {}),
+            **({"detail_strength": strength} if scale > 1 else {}),
+            **({"upscaler": UPSCALER} if restored else {}),
             "crop_box": box,
             "framing": {k: p[k] for k in ("eye_y", "target_x", "head_to_frame")},
             "safe_zone": p.get("safe_zone", "none"),
@@ -577,11 +591,12 @@ def process(src: Path, args, config: dict, chosen: list[str]) -> tuple[bool, boo
             stale_file = prev.get("file")
             if stale_file and stale_file != v["file"]:
                 (folder / stale_file).unlink(missing_ok=True)
-            save_image(render_crop(img, res["box"], out_w, out_h, passes), folder / v["file"], args.quality)
+            save_image(render_crop(img, res["box"], p["width"], p["height"], scale, strength),
+                       folder / v["file"], args.quality)
         l, t, r, b = res["box"]
         print(f"  {name:<12} {out_w}x{out_h:<5} box=({l},{t})-({r},{b})  "
               f"{v['file']}  [alt: {v['alt_status']}]"
-              + (f"  [model x{passes}]" if passes else ""))
+              + (f"  [restored, detail {strength:g}]" if restored else ""))
         for w in res["warnings"]:
             warned = True
             print(f"    ! {w}")
@@ -652,6 +667,18 @@ def sync(out: Path) -> int:
             old = v["file"]
             new = variation_filename(m["slug"], name, v["width"], v["height"],
                                      v["alt_text"], Path(old).suffix)
+            if (folder / old).exists():                  # each entry carries its own size, whatever its scale
+                with Image.open(folder / old) as im:
+                    if im.size != (v["width"], v["height"]):
+                        print(f"error: {folder / old} is {im.width}x{im.height}, but {MANIFEST} "
+                              f"records {v['width']}x{v['height']}; re-run the crop", file=sys.stderr)
+                        failed = True
+                        continue
+            if v.get("scale", 1) not in SCALES:
+                print(f"error: {folder.name}: {name} has scale {v['scale']!r}; expected 1, 2 or 4",
+                      file=sys.stderr)
+                failed = True
+                continue
             if new == old:
                 if not (folder / old).exists():
                     print(f"warning: {folder / old} is missing; re-run the crop",
@@ -703,11 +730,14 @@ def main() -> int:
                     help="output format (default: same as source)")
     ap.add_argument("--quality", type=int, default=88, help="JPEG/WebP quality (default 88)")
     ap.add_argument("--scale", type=int, choices=SCALES, metavar="{1,2,4}",
-                    help="write every crop at 1, 2 or 4 times the preset's size (default 1). The "
-                         "FSRCNN x2 model runs once or twice where the source has too few pixels")
+                    help="write every crop at 1, 2 or 4 times the preset's size (default 1). "
+                         "2 and 4 run the restoration model on every such crop")
     ap.add_argument("--upscale", action="store_true", help="same as --scale 2")
     ap.add_argument("--preset-scale", action="append", metavar="NAME=N[,NAME=N...]",
                     help="scale for single presets, overriding --scale: e.g. hero=4,card=2")
+    ap.add_argument("--detail-strength", type=float, default=DEFAULT_DETAIL, metavar="0.0-1.0",
+                    help="at 2x and 4x, how much of the result comes from the restoration model: "
+                         f"0 is a plain resize, 1 is the model alone (default {DEFAULT_DETAIL})")
     ap.add_argument("--sync", action="store_true",
                     help="rename files to match alt_text in each alt-text.json, "
                          "rebuild README.md files and index.json")
@@ -728,6 +758,9 @@ def main() -> int:
     config = load_presets(args.config)
     presets = config["presets"]
     args.scales = parse_scales(args, presets, ap)
+    if not 0 <= args.detail_strength <= 1:
+        ap.error("--detail-strength must be between 0 and 1")
+    args.detail_strength = round(args.detail_strength, 2)
 
     if args.list:
         for name, p in presets.items():

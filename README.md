@@ -42,7 +42,7 @@ The first photo takes a few seconds longer while the face detector (about
 | `crop_presets.py` | Command-line tool. Detects the head, crops every preset, writes the results. |
 | `framing-dashboard.html` | The browser app. |
 | `face-detect.js`, `vendor/ort/` | Face detection in the browser, and the runtime it needs. |
-| `upscale.js`, `vendor/fsrcnn/` | Optional 2x upscaling, and the small model it uses. |
+| `upscale.js`, `vendor/realesrgan/` | Restoration at 2x and 4x, and the model it uses. |
 | `index.html` | Sends visitors to the app. |
 | `presets.json` | The component sizes and framing rules. Shared by both tools. |
 | `models/yunet_n_640_640.onnx` | Face detector weights (YuNet). Required for detection. |
@@ -145,34 +145,58 @@ If a later run crops a photo differently, its old alt text is kept as
   for the command-line tool.
 - The **Format** menu chooses JPG, WebP or PNG for a new photo.
 
-## Export at 2x or 4x
+## Export at 2x or 4x, with restoration
 
 Every crop card has a **1x | 2x | 4x** switch, and the toolbar's **Set all**
-changes every card at once. On the command line use `--scale 2` or `--scale 4`
-for all crops (`--upscale` still means `--scale 2`), and
-`--preset-scale hero=4,card=2` to pick sizes per preset. The card shows the
-size that will be written: `hero` is 1920x800, 3840x1600 or 7680x3200, and the
-file name says the same. Crops in one folder can have different sizes.
+changes every card at once. The card shows the size that will be written:
+`hero` is 1920x800, 3840x1600 or 7680x3200, and the file name says the same.
+Crops in one folder can have different sizes. On the command line:
 
-- When the photo already has enough pixels, the crop is simply resized from
-  it. That is the best case: real detail, no model.
-- When it does not, the crop is first enlarged by FSRCNN, a small
-  super-resolution network (35 KB, in `vendor/fsrcnn/`): once if that is
-  enough, twice for 4x from a crop under half the target width. It is then
-  resized to the exact size. `alt-text.json` records `scale` for every crop,
-  and `upscaler` and `upscale_passes` when the model ran.
-- The model sharpens edges a little better than ordinary resizing. It does not
-  invent detail. A small photo at 4x is large, not sharp: use 4x when the
-  source is big, or when you need the pixel count and accept the softness.
-- Changing a size keeps the crop box and the alt text. In a saved folder,
-  change a card's switch and save again; only that crop is exported anew.
-- Both tools run the same model file and give the same pixels from it, to
-  within one brightness level. The files still differ slightly, because
-  resizing and encoding are done by Pillow in one and the browser in the
-  other.
-- In the browser a card shows a progress bar while the model runs. Five 4x
-  crops took 5 to 25 seconds here. Very large images (a 4x `hero` is 24.6
-  megapixels) may not export on phones.
+```bash
+./crop_presets.py photo.jpg --scale 2                    # every crop (--upscale means the same)
+./crop_presets.py photo.jpg --preset-scale hero=4,card=2 # a size per preset
+./crop_presets.py photo.jpg --scale 4 --detail-strength 0.4
+```
+
+1x is the plain crop. At 2x and 4x every crop goes through a restoration
+model (Real-ESRGAN's `realesr-general-x4v3`, 4.9 MB, in `vendor/realesrgan/`)
+that removes blur, noise and JPEG blocks and redraws edges and texture. This
+happens whatever the photo's size, so a large but soft or compressed photo is
+cleaned too.
+
+The **Natural ↔ Max detail** slider (`--detail-strength`, default 70%) sets
+how much of the result is the model's and how much is a plain resize of your
+photo:
+
+- **Natural (0%)** is the plain resize. The model is skipped. Nothing is
+  cleaned, and nothing is invented.
+- **Max detail (100%)** is the model alone: the cleanest and sharpest result,
+  and the one most likely to change a face.
+
+Things to know before relying on it:
+
+- **It redraws; it does not recover.** Skin comes out smooth, and eyes and
+  teeth are drawn afresh. Check every face at full size before publishing a
+  2x or 4x portrait. Lower the slider if the person stops looking like
+  themselves.
+- **It is slow in the browser.** About a second per tile, and a card shows
+  `tile 12 of 80` while it works. Two crops of a small photo took 12 seconds;
+  all five crops of a 1920x1080 photo took almost 7 minutes. The command line
+  did the same job in 36 seconds. Exporting the same crops again is instant.
+- **A sharp, large photo does not need it.** The model works from the crop at
+  the preset's 1x size, so real fine detail beyond that only survives through
+  the plain-resize share. For such photos use 1x, or a low detail strength.
+- Changing a size or the slider keeps the crop box and the alt text. In a
+  saved folder, change them and save again; only the affected crops are
+  exported anew.
+- `alt-text.json` records `scale` for every crop, and `detail_strength` and
+  `upscaler` for the 2x and 4x ones. `--sync` checks each file against the
+  size its entry records.
+- Both tools run the same model on the same tiles and give the same pixels
+  from it, to within one brightness level. The files still differ slightly,
+  because resizing, mixing and encoding are done by Pillow in one and the
+  browser in the other.
+- Very large images (a 4x `hero` is 24.6 megapixels) may not export on phones.
 
 ## Hosting
 
@@ -231,9 +255,10 @@ python3 tests/test_parity.py       # or: pytest tests/
 ```
 
 It starts its own local server, opens the app in headless Chromium, and
-compares the two output folders for a single portrait at 1x, 2x and 4x, a
-larger copy with a different size per crop, and a two-person photo (framed
-alone and with Group Mode). It checks that:
+compares the two output folders for a single portrait (at 1x, at 2x, with a
+different size per crop, and at detail strength 0 and 1) and a two-person
+photo (framed alone, with Group Mode, and with a 2x crop in Group Mode). It
+checks that:
 
 - both find the same faces, within 2px;
 - every crop box matches within 2px, and within 1px when both are given the
@@ -242,11 +267,11 @@ alone and with Group Mode). It checks that:
 - `alt-text.json` has the same structure and values, and `README.md` matches
   line for line (measured numbers inside warnings may differ in the last
   digit);
-- every file is exactly the preset size times its scale, the model ran the
-  minimum number of times (none, once or twice), and the two tools' upscaled
-  crops differ by less than 3 brightness levels on average.
+- every file is exactly the preset size times its scale, the model ran on
+  every 2x and 4x crop (and not at detail strength 0), and the two tools'
+  scaled crops differ by less than 3 brightness levels on average.
 
-It takes about two minutes. It does not test EXIF-rotated photos, WebP or PNG
+It takes about five minutes, most of it the browser running the model. It does not test EXIF-rotated photos, WebP or PNG
 output, or saving straight to a folder.
 
 ## Licence
@@ -264,10 +289,11 @@ in the public domain.
 `vendor/ort/` is ONNX Runtime Web by Microsoft, under the MIT License; see
 `vendor/ort/LICENSE`.
 
-`vendor/fsrcnn/FSRCNN_x2.onnx` holds the FSRCNN x2 weights from
-[Saafke/FSRCNN_Tensorflow](https://github.com/Saafke/FSRCNN_Tensorflow),
-converted to ONNX without changing them, under the Apache License 2.0; see
-`vendor/fsrcnn/LICENSE` and `vendor/fsrcnn/README.txt`.
+`vendor/realesrgan/realesr-general-x4v3.onnx` holds the `realesr-general-x4v3`
+weights from [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) by Xintao
+Wang and others, converted to ONNX without changing them, under the BSD
+3-Clause License; see `vendor/realesrgan/LICENSE` and
+`vendor/realesrgan/README.txt`.
 
 ## Credits
 
